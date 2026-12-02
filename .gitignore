@@ -1,0 +1,22 @@
+# Credenciales (API Key de OpenSubtitles) — nunca al repositorio
+cine/_secrets.py
+config.json
+.env
+
+# Entorno y compilación
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+old/
+*.spec
+
+# Binarios de FFmpeg (≈220 MB cada uno; se copian del PATH al compilar)
+bin/
+
+# Borradores de ícono (no los usa el programa)
+assets/Code_Generated_Image.png
+assets/cine_icon2.ico
+assets/cine_icon_old.png
+assets/icon_generated.jpg

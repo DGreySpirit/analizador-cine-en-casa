@@ -1,0 +1,1 @@
+pillow>=10.0   # solo para tools/make_assets.py (ícono y foto base64); no va en el .exe
