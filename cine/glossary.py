@@ -23,7 +23,7 @@ GLOSSARY: dict[str, str] = {
                                "Los TV Samsung actuales no decodifican ni transmiten DTS por USB: queda muda.",
     "E-AC-3": "Dolby Digital Plus (DD+/DDP). El audio de streaming. Tu TV lo pasa intacto a la barra por eARC. "
               "Si dice «JOC» o «Atmos», trae sonido de techo real.",
-    "AC-3": "Dolby Digital clásico (DD 5.1). Compatible universal: activa voces centradas y traseros.",
+    "AC-3": "Dolby Digital clásico (DD 5.1). Compatible universal: activa voces centradas y altavoces traseros.",
     "Dolby Atmos / JOC": "Atmos agrega sonido «de altura» (techo). En E-AC-3 se indica como JOC (Joint Object Coding). "
                          "Con tu HW-Q930C activa los 4 parlantes superiores reales (9.1.4).",
     "AAC / Opus": "Códecs de audio comprimido. En estéreo van bien; en 5.1/7.1 el reproductor USB de Samsung suele "

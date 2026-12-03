@@ -125,15 +125,15 @@ class ExternalSubVerdictTests(unittest.TestCase):
 
     def test_exact_srt_is_green(self):
         d = diagnose(self._rep([r"D:\x\Pelicula.srt"]), "s90c", "q930c")
-        self.assertEqual(d.subs.level, Level.SAGE)
+        self.assertEqual(d.subs.level, Level.OPTIMAL)
 
     def test_suffix_on_samsung_is_mustard(self):
         d = diagnose(self._rep([r"D:\x\Pelicula.es.srt"]), "s90c", "q930c")
-        self.assertEqual(d.subs.level, Level.MUSTARD)
+        self.assertEqual(d.subs.level, Level.FIXABLE)
 
     def test_suffix_elsewhere_is_green(self):
         d = diagnose(self._rep([r"D:\x\Pelicula.es.srt"]), "ccgtv", "q930c")
-        self.assertEqual(d.subs.level, Level.SAGE)
+        self.assertEqual(d.subs.level, Level.OPTIMAL)
 
 
 if __name__ == "__main__":

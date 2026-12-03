@@ -15,7 +15,7 @@
 
 Le das un archivo `.mkv`/`.mp4`, o pegas el texto de MediaInfo/NFO de un release que todavía no
 descargas, y la app cruza el video, el audio y los subtítulos con los equipos que elegiste. El
-resultado sale en tres tarjetas con semáforo:
+resultado sale en tres tarjetas con un semáforo de 7 niveles:
 
 | Tarjeta | Qué revisa |
 |---|---|
@@ -23,11 +23,19 @@ resultado sale en tres tarjetas con semáforo:
 | **Sistema de audio** | Cada pista recorre la ruta *archivo → reproductor → barra*: si pasa intacta, se transcodifica o se bloquea (TrueHD, DTS, Atmos, E-AC-3, AAC 5.1…). Elige la mejor pista del idioma principal |
 | **Subtítulos** | Formato (SRT, ASS, PGS), idioma, forzados y si hay un `.srt` externo con el nombre correcto |
 
-- 🟢 **Sage**: perfecto.
-- 🟡 **Mustard**: funciona, con algo a revisar.
-- 🟠 **Terracotta**: no va a funcionar como esperas.
+| Nivel | Etiqueta | Cuándo |
+|---|---|---|
+| 1 | **Máxima Calidad** | Lo mejor que tu equipo puede dar (4K HDR nativo, Atmos que llega intacto…) |
+| 2 | **Óptimo** | Se reproduce directo y bien |
+| 3 | **Aceptable** | Funciona, sin aprovechar todo (1080p en un panel 4K, estéreo, núcleo DTS) |
+| 4 | **Solucionable** | Tiene arreglo: otra pista, convertir el audio o bajar un `.srt` |
+| 5 | **Subóptimo / Mapeo Incorrecto** | Baja calidad (720p en un TV 4K) o canales mal repartidos (AAC/Opus 5.1 por el USB del Samsung) |
+| 6 | **Bloqueado / No recomendado** | No se reproduce. «Bloqueado» en las tarjetas, «No recomendado» en el veredicto global |
+| 7 | **Faltante** | No hay audio válido o no hay subtítulos en tu idioma |
 
-Cuando todo sale verde aparece una tarjeta sorpresa: *«Me atrapaste, es cine»*.
+El veredicto global y el color del título toman el **peor** de los tres niveles. La excepción: si todo
+está en Máxima Calidad u Óptimo y al menos una parte es Máxima Calidad, el resultado es Máxima
+Calidad y aparece una tarjeta sorpresa: *«Me atrapaste, es cine»*.
 
 ### Equipos incluidos
 
@@ -62,22 +70,92 @@ El análisis usa `ffprobe` y un parser propio de MediaInfo, sin conexión. Solo 
 usa internet, y siempre en segundo plano para que la interfaz no se congele. Hay un **glosario** que
 traduce las siglas (DV P8, JOC, MaxFALL, PGS…) a lenguaje normal.
 
+### La ventana
+
+- **Barra superior:** los dos selectores de equipo. Lo que elijas queda guardado como predeterminado.
+- **Barra lateral** con cuatro vistas:
+  - **Diagnóstico:** arrastra un `.mkv` o pega un MediaInfo. Primero sale el veredicto en lenguaje
+    normal; los datos técnicos (bitrate, codec_id, canales) quedan en «Ver pistas técnicas detalladas».
+    Los botones «Convertir Audio con FFmpeg» y «Buscar Subtítulos en OpenSubtitles» aparecen solo
+    cuando hacen falta.
+  - **Escáner SSD (Lote):** una carpeta completa en una tabla con el nivel de video, audio,
+    subtítulos y veredicto de cada archivo, y su tamaño real. Lee 4 archivos a la vez y cada fila se
+    llena apenas termina; un archivo dañado queda como «No se pudo leer» sin frenar el resto. Si
+    cambias de equipo o de paleta, la tabla se recalcula sin volver a leer los archivos. Un clic en
+    una fila abre un detalle abajo con «Convertir Audio con FFmpeg», «Buscar Subtítulos
+    (OpenSubtitles)» y «Abrir en Diagnóstico Completo». Tiene el filtro «Mostrar solo archivos con
+    problemas».
+  - **Guía y Glosario:** qué etiquetas buscar en el nombre de un release para tu equipo (Busca / Sirve
+    con matices / Evita, con los colores de tu paleta) y las siglas explicadas.
+  - **Preferencias:** tema claro u oscuro, colores del semáforo (presets *Matiz Cinematográfico*,
+    *Armonía Editorial* y *Alta Separación*, o los 7 colores a mano en `#RRGGBB`), idioma de subtítulos, nombre del `.srt` (`pelicula.srt` o
+    `pelicula.es.srt`), bitrate de conversión y credenciales de OpenSubtitles.
+- Los avisos salen abajo a la derecha y se van solos a los 3 segundos.
+- **Atajos:** `Ctrl+O` abre un archivo, `Ctrl+V` pega y analiza un MediaInfo desde cualquier vista,
+  `Ctrl+,` abre Preferencias y `Ctrl+1`…`Ctrl+4` cambian de vista.
+
+Todo se guarda en `%APPDATA%\AnalizadorCine\config.json`.
+
 ## Descargar y usar
 
 1. Descarga el `.zip` de **Releases**, si hay uno publicado, o compílalo tú (ver abajo).
 2. Descomprime la carpeta completa y abre `AnalizadorCine.exe`.
-3. Arrastra un video a la ventana, o pega un MediaInfo en la segunda pestaña.
+3. Arrastra un video a la ventana, o copia un MediaInfo y pulsa `Ctrl+V`.
+
+### Peso y paquete de códecs
+
+El programa trae un **FFmpeg «lite»** compilado solo con lo que la app usa (unos 12 MB en lugar de
+440 MB):
+
+| Incluye | Detalle |
+|---|---|
+| Contenedores | Lee MKV, MP4/MOV/M4V y TS/M2TS; escribe MKV |
+| Audio que lee y convierte | TrueHD/Atmos, DTS (core, HD MA, HRA), E-AC-3, AC-3, AAC, FLAC, Opus, Vorbis, MP3/MP2, ALAC, PCM |
+| Audio que genera | AC-3 y E-AC-3, los formatos de la conversión para barras de sonido |
+| Video (solo lectura) | HEVC, H.264, AV1, VP9, MPEG-2, MPEG-4, VC-1, incluido HDR10 y Dolby Vision; el video siempre se copia sin tocar |
+| Subtítulos | SRT, ASS y mov_text (pasa a SRT al convertir de MP4 a MKV) |
+
+Para formatos poco comunes (AVI, WMA, ATRAC, contenedores raros…) existe el **Paquete de códecs
+completo** (`AnalizadorCine-codecs-completos.zip`, opcional). Descomprímelo en la misma carpeta que
+`AnalizadorCine.exe`: debe quedar `AnalizadorCine\codecs\ffmpeg.exe` y `codecs\ffprobe.exe`. La app lo
+detecta sola y lo usa en lugar del lite; abajo en la ventana dirá «FFmpeg completo». Si el lite no puede
+con un archivo, el mensaje de error sugiere instalar el paquete. Para volver al lite, borra la carpeta
+`codecs`.
 
 ## Compilar desde el código
 
-Necesitas Windows 10/11, Python 3.12 y `ffmpeg`/`ffprobe` en el PATH (por ejemplo con
-`winget install Gyan.FFmpeg`).
+Necesitas Windows 10/11 y Python 3.12. Para el FFmpeg lite necesitas además
+[MSYS2](https://www.msys2.org) (`winget install MSYS2.MSYS2`). Para generar el paquete de códecs
+completo hace falta un FFmpeg completo en el PATH (`winget install Gyan.FFmpeg`).
+
+**1. Compilar el FFmpeg lite** (una sola vez; deja `bin\ffmpeg.exe` y `bin\ffprobe.exe`). En la terminal
+*MSYS2 UCRT64*:
+
+```bash
+pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm \
+                   mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-zlib
+cd /c/ruta/a/analizador-cine-en-casa
+bash tools/build_ffmpeg_lite.sh
+```
+
+La lista de códecs está al principio de [`tools/build_ffmpeg_lite.sh`](tools/build_ffmpeg_lite.sh).
+
+**2. Compilar el programa** (PowerShell):
 
 ```powershell
 git clone https://github.com/DGreySpirit/analizador-cine-en-casa.git
 cd analizador-cine-en-casa
-.\build_exe.ps1          # crea .venv, corre las pruebas y genera dist\AnalizadorCine\AnalizadorCine.exe
+.\build_exe.ps1
 ```
+
+`build_exe.ps1` crea el `.venv`, corre las pruebas y empaqueta con PyInstaller. Después quita de Qt lo
+que la app no usa (Quick, QML, PDF, OpenGL por software, traducciones) y deja tres resultados:
+
+- `dist\AnalizadorCine\`: el programa;
+- `dist\AnalizadorCine-v<versión>.zip`: para compartir;
+- `dist\AnalizadorCine-codecs-completos.zip`: el complemento opcional.
+
+Si falta `bin\ffmpeg.exe`, el script usa el FFmpeg del PATH, y el programa pesará mucho más.
 
 Para desarrollar:
 
@@ -110,7 +188,13 @@ proyecto.
 │  ├─ analyzer.py          Parser de MediaInfo/NFO + motor de diagnóstico cruzado
 │  ├─ media_engine.py      ffprobe/ffmpeg en hilos, conversión, IMDb y .srt externos
 │  ├─ subtitles_client.py  Cliente REST v1 de OpenSubtitles.com (hash, búsqueda, descarga)
-│  ├─ ui.py                Interfaz PySide6
+│  ├─ ui.py                Ventana: barra superior, barra lateral, toasts y atajos
+│  ├─ views/               Diagnóstico, Escáner SSD, Guía y Glosario, Preferencias
+│  ├─ theme.py             Temas claro/oscuro (QSS generado desde la paleta)
+│  ├─ widgets.py           Componentes: tarjetas, semáforo, acordeón, toasts, íconos
+│  ├─ config.py            config.json compartido (preferencias + OpenSubtitles)
+│  ├─ guide.py             Etiquetas recomendadas según tu equipo
+│  ├─ subtitles_ui.py      Buscador de subtítulos y formulario de la API
 │  └─ models.py · codecs.py · glossary.py · scorsese_b64.py
 ├─ tools/make_assets.py    Genera el ícono y la foto embebida (Pillow, solo en desarrollo)
 ├─ assets/                 Ícono, imagen fuente, chevron.svg

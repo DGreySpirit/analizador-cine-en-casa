@@ -221,17 +221,17 @@ class CrossTests(unittest.TestCase):
 
     def test_s90c_q930c_truehd_with_ddp_backup(self):
         d = diagnose(parse_text(REMUX_DV8_TRUEHD_PLUS_DDP), "s90c", "q930c")
-        self.assertEqual(d.tv.level, Level.SAGE)
+        self.assertEqual(d.tv.level, Level.MAX)                  # 4K + capa HDR10 en OLED con HDR
         self.assertIn("DV+HDR10", d.tv.headline)
-        self.assertEqual(d.audio.level, Level.MUSTARD)            # E-AC-3 5.1 sin Atmos
+        self.assertEqual(d.audio.level, Level.FIXABLE)            # E-AC-3 5.1: pierde el Atmos del TrueHD bloqueado
         self.assertIn("YA INCLUYE Audio #2", d.audio.action)
         self.assertFalse(d.can_convert)
-        self.assertEqual(d.subs.level, Level.SAGE)
+        self.assertEqual(d.subs.level, Level.OPTIMAL)
         self.assertIn("Text #2", d.subs.headline)
 
     def test_tvbox3_q930c_truehd_atmos_is_max(self):
         d = diagnose(parse_text(REMUX_DV8_TRUEHD_PLUS_DDP), "tvbox3", "q930c")
-        self.assertEqual(d.audio.level, Level.SAGE)
+        self.assertEqual(d.audio.level, Level.MAX)
         self.assertIn("Audio #1", d.audio.headline)
         self.assertIn("9.1.4", " ".join(d.audio.details))
 
@@ -242,64 +242,66 @@ class CrossTests(unittest.TestCase):
     def test_eac3_atmos_on_s90c_q930c_is_perfect(self):
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_EAC3_ATMOS) + T_SRT), "s90c", "q930c")
         self.assertTrue(d.perfect)
+        self.assertTrue(d.golden)
 
-    def test_q600c_atmos_sage_and_51_mustard(self):
+    def test_q600c_atmos_gold_and_51_sage(self):
         self.assertEqual(diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_EAC3_ATMOS)), "s90c", "q600c").audio.level,
-                         Level.SAGE)
+                         Level.MAX)
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_AC3)), "s90c", "q600c")
-        self.assertEqual(d.audio.level, Level.MUSTARD)
+        self.assertEqual(d.audio.level, Level.OPTIMAL)
         self.assertIn("canal central", " ".join(d.audio.details))
 
     def test_sony_rules(self):
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_AC3)), "s90c", "hts20r")
-        self.assertEqual(d.audio.level, Level.SAGE)
+        self.assertEqual(d.audio.level, Level.MAX)               # AC-3 5.1 = máximo de un 5.1 sin Atmos
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_EAC3_ATMOS)), "s90c", "hts20r")
-        self.assertEqual(d.audio.level, Level.MUSTARD)
+        self.assertEqual(d.audio.level, Level.OPTIMAL)               # suena en 5.1 si el TV convierte a AC-3
         self.assertIn("Automático", " ".join(d.audio.details))
         self.assertTrue(d.can_convert)
         self.assertEqual((d.convert_codec, d.convert_bitrate), ("ac3", "640k"))
         d = diagnose(parse_text(TRUEHD_ONLY_TRUNCATED), "s90c", "hts20r")
-        self.assertEqual(d.audio.level, Level.TERRACOTTA)
+        self.assertEqual(d.audio.level, Level.BLOCKED)
         self.assertEqual(d.convert_codec, "ac3")
 
     def test_dts_only_on_samsung_q930c_converts_to_eac3(self):
         d = diagnose(parse_text(TRUEHD_ONLY_TRUNCATED), "s90c", "q930c")
-        self.assertEqual(d.audio.level, Level.TERRACOTTA)
+        self.assertEqual(d.audio.level, Level.BLOCKED)
         self.assertTrue(d.can_convert)
         self.assertEqual((d.convert_codec, d.convert_bitrate), ("eac3", "768k"))
 
     def test_no_soundbar_downmix(self):
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_AC3)), "tu8000", "none")
-        self.assertEqual(d.audio.level, Level.MUSTARD)
+        self.assertEqual(d.audio.level, Level.ACCEPTABLE)               # 5.1 mezclado a estéreo
         self.assertIn("downmix", " ".join(d.audio.details))
 
     def test_av1_terracotta_on_old_devices(self):
         for dev in ("tu8000", "mibox1", "ccgtv"):
-            self.assertEqual(diagnose(parse_text(_custom(V_AV1, A_AC3)), dev, "q930c").tv.level, Level.TERRACOTTA)
-        self.assertEqual(diagnose(parse_text(_custom(V_AV1, A_AC3)), "s90c", "q930c").tv.level, Level.SAGE)
+            self.assertEqual(diagnose(parse_text(_custom(V_AV1, A_AC3)), dev, "q930c").tv.level, Level.BLOCKED)
+        self.assertEqual(diagnose(parse_text(_custom(V_AV1, A_AC3)), "s90c", "q930c").tv.level, Level.MAX)
 
-    def test_crystal_bright_hdr_mustard(self):
+    def test_crystal_bright_hdr_acceptable_not_gold(self):
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_AC3)), "tu8000", "q930c")
-        self.assertEqual(d.tv.level, Level.MUSTARD)
+        self.assertEqual(d.tv.level, Level.ACCEPTABLE)               # se ve, pero el panel recorta los 4000 nits
         self.assertIn("tone-mapping", " ".join(d.tv.details))
 
     def test_miray_4k_hdr_mustard(self):
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, A_AC3)), "miray32", "none")
-        self.assertEqual(d.tv.level, Level.MUSTARD)
+        self.assertEqual(d.tv.level, Level.SUBOPTIMAL)                  # HDR en un panel sin HDR
         self.assertIn("reescalará", " ".join(d.tv.details))
 
     def test_dv5_red_on_samsung_ok_on_dv_player(self):
-        self.assertEqual(diagnose(parse_text(WEB_DV5), "s90c", "q930c").tv.level, Level.TERRACOTTA)
-        self.assertEqual(diagnose(parse_text(WEB_DV5), "ccgtv", "q930c").tv.level, Level.SAGE)
+        self.assertEqual(diagnose(parse_text(WEB_DV5), "s90c", "q930c").tv.level, Level.BLOCKED)
+        self.assertEqual(diagnose(parse_text(WEB_DV5), "ccgtv", "q930c").tv.level, Level.MAX)
 
     def test_mibox1_remux_bitrate_terracotta(self):
         d = diagnose(parse_text(REMUX_DV8_TRUEHD_PLUS_DDP), "mibox1", "q930c")
-        self.assertEqual(d.tv.level, Level.TERRACOTTA)
+        self.assertEqual(d.tv.level, Level.BLOCKED)
 
     def test_aac_multichannel_samsung_mapping(self):
         d = diagnose(parse_text(_custom(V_4K_HDR10_HEVC, "Audio\nFormat : AAC LC\nChannel(s) : 6 channels\n"
                                         "Language : English\nCodec ID : A_AAC-2\n")), "s90c", "q930c")
-        self.assertEqual(d.audio.level, Level.MUSTARD)
+        self.assertEqual(d.audio.level, Level.SUBOPTIMAL)
+        self.assertEqual(d.audio.label, "Mapeo Incorrecto")
         self.assertIn("mapeo", " ".join(d.audio.details).lower())
         self.assertTrue(d.can_convert)
 

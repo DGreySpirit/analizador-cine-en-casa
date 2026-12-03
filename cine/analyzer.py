@@ -478,19 +478,62 @@ from .profiles import (AUDIO_BY_KEY, DEFAULT_AUDIO, DEFAULT_DISPLAY,  # noqa: E4
 
 
 class Level(IntEnum):
-    GREY = 0          # sin datos
-    SAGE = 1          # óptimo / máximo provecho
-    MUSTARD = 2       # compatible pero mejorable / requiere ajuste
-    TERRACOTTA = 3    # incompatible / bloqueado
+    """Jerarquía de 7 niveles del semáforo, de mejor (1) a peor (7). GREY (0) = sin datos.
+
+    El valor numérico ES la gravedad: `worst` toma el mayor (GREY no empeora nada).
+
+    1. MAX «Máxima Calidad»: aprovecha al máximo el equipo (4K HDR10/HDR10+ nativo en un panel 4K HDR,
+       Atmos/TrueHD Atmos completo en una barra con techo, AC-3 5.1 en un 5.1 sin Atmos…).
+    2. OPTIMAL «Óptimo»: formato nativo de buena calidad sin bloqueos (4K SDR, 5.1 directo, SRT listo).
+    3. ACCEPTABLE «Aceptable»: funciona sin pérdida crítica (1080p en panel 4K, estéreo, núcleo DTS
+       transcodificado, HDR con tone-mapping fuerte).
+    4. FIXABLE «Solucionable»: hay un problema con arreglo rápido (cambiar a Audio #2, convertir con
+       FFmpeg, descargar un .srt, renombrar el .srt, reformatear el disco).
+    5. SUBOPTIMAL «Subóptimo» o «Mapeo Incorrecto»: calidad baja (720p en TV 4K, códec antiguo, HDR en un
+       panel sin HDR) o canales cruzados (AAC/Opus 5.1 por el USB de Samsung). Mejor buscar otra versión.
+    6. BLOCKED «Bloqueado» (en las tarjetas) / «No recomendado» (veredicto global): el equipo no
+       soporta el códec (AV1 sin hardware, DV Perfil 5 sin HDR10, TrueHD/DTS sin pista secundaria).
+    7. MISSING «Faltante»: no hay ninguna pista de audio o ningún subtítulo en el idioma necesario.
+
+    Veredicto global (`Diagnosis.overall`): el eslabón más débil de Pantalla, Audio y Subtítulos, salvo la
+    excepción de excelencia: si nada está por debajo de Óptimo y algo es Máxima Calidad → Máxima Calidad
+    (y en Diagnóstico aparece la tarjeta «Me atrapaste, es cine»).
+    """
+    GREY = 0
+    MAX = 1
+    OPTIMAL = 2
+    ACCEPTABLE = 3
+    FIXABLE = 4
+    SUBOPTIMAL = 5
+    BLOCKED = 6
+    MISSING = 7
 
 
-LEVEL_TEXT = {Level.GREY: "Sin datos", Level.SAGE: "Óptimo", Level.MUSTARD: "Mejorable",
-              Level.TERRACOTTA: "Bloqueado"}
-_SCORE = {Level.SAGE: 3, Level.MUSTARD: 2, Level.GREY: 1, Level.TERRACOTTA: 0}
+LEVELS = (Level.MAX, Level.OPTIMAL, Level.ACCEPTABLE, Level.FIXABLE, Level.SUBOPTIMAL, Level.BLOCKED,
+          Level.MISSING)
+LEVEL_TEXT = {Level.GREY: "Sin datos", Level.MAX: "Máxima Calidad", Level.OPTIMAL: "Óptimo",
+              Level.ACCEPTABLE: "Aceptable", Level.FIXABLE: "Solucionable", Level.SUBOPTIMAL: "Subóptimo",
+              Level.BLOCKED: "Bloqueado", Level.MISSING: "Faltante"}
+# Nombre completo de cada nivel (Preferencias y leyendas)
+LEVEL_NAME = {**LEVEL_TEXT, Level.SUBOPTIMAL: "Subóptimo / Mapeo Incorrecto",
+              Level.BLOCKED: "Bloqueado / No recomendado"}
+MAPPING_TEXT = "Mapeo Incorrecto"
+EXECUTIVE_TEXT = {**LEVEL_TEXT, Level.BLOCKED: "No recomendado", Level.GREY: "Datos incompletos"}
+GOOD_LEVELS = (Level.MAX, Level.OPTIMAL)
+NEEDS_SUBS = (Level.FIXABLE, Level.MISSING)                       # se arregla buscando un .srt
 
 
 def worst(*levels: Level) -> Level:
-    return Level(max(levels)) if levels else Level.GREY
+    real = [lv for lv in levels if lv != Level.GREY]
+    return Level(max(real)) if real else Level.GREY
+
+
+def overall_level(*levels: Level) -> Level:
+    """Eslabón más débil, con la excepción de excelencia (todo ≤ Óptimo y algo en Máxima Calidad)."""
+    lv = worst(*levels)
+    if lv in GOOD_LEVELS and Level.MAX in levels:
+        return Level.MAX
+    return lv
 
 
 @dataclass
@@ -500,6 +543,11 @@ class Verdict:
     headline: str = ""
     action: str = ""
     details: list[str] = field(default_factory=list)
+    tag: str = ""                 # etiqueta visible del nivel («Mapeo Incorrecto», «Óptimo»…)
+
+    @property
+    def label(self) -> str:
+        return self.tag or LEVEL_TEXT[self.level]
 
 
 @dataclass
@@ -509,6 +557,11 @@ class TrackStatus:
     codec: str
     info: str
     verdict: str
+    tag: str = ""
+
+    @property
+    def level_label(self) -> str:
+        return self.tag or LEVEL_TEXT[self.level]
 
 
 @dataclass
@@ -530,15 +583,33 @@ class Diagnosis:
     srt_filename: str = ""
     search_title: str = ""
     glossary_terms: list[str] = field(default_factory=list)
+    main_language: str = ""          # idioma principal del audio (pista por defecto, sin comentarios)
+
+    @property
+    def verdicts(self) -> tuple[Verdict, Verdict, Verdict]:
+        return self.tv, self.audio, self.subs
 
     @property
     def overall(self) -> Level:
-        return worst(self.tv.level, self.audio.level, self.subs.level)
+        """Veredicto global: el eslabón más débil, o Máxima Calidad por la excepción de excelencia."""
+        return overall_level(*(v.level for v in self.verdicts))
+
+    @property
+    def overall_text(self) -> str:
+        lv = self.overall
+        if lv == Level.SUBOPTIMAL and any(v.level == lv and v.tag == MAPPING_TEXT for v in self.verdicts):
+            return MAPPING_TEXT
+        return EXECUTIVE_TEXT[lv]
 
     @property
     def perfect(self) -> bool:
-        """Máximo provecho posible para esta combinación: todo en Sage Green."""
-        return self.tv.level == self.audio.level == self.subs.level == Level.SAGE
+        """Nada por debajo de Óptimo en Pantalla, Audio y Subtítulos."""
+        return all(v.level in GOOD_LEVELS for v in self.verdicts)
+
+    @property
+    def golden(self) -> bool:
+        """Excepción de excelencia → tarjeta «Me atrapaste, es cine»."""
+        return self.overall == Level.MAX
 
 
 # --------------------------------------------------------------------------- #
@@ -588,19 +659,19 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
     # --- Códec ---
     clabel = VIDEO_LABELS.get(v.codec, v.codec or "Códec no indicado")
     if v.codec in disp.video_codecs:
-        lv.append(Level.SAGE)
+        lv.append(Level.OPTIMAL)
         d.append(f"✓ {clabel}: compatible nativo con {disp.name}.")
         if v.codec == "AVC" and (v.height or 0) <= 1100 and (is_player or (disp.panel and disp.panel[0] >= 3800)):
             d.append(f"⚠ {clabel} en 1080p: compatible, pero no aprovecha la resolución 4K.")
     elif v.codec == "AV1":
-        lv.append(Level.TERRACOTTA)
+        lv.append(Level.BLOCKED)
         d.append(f"✗ AV1: {disp.name} no tiene decodificador AV1 por hardware. No se reproducirá o irá a saltos.")
         vd.action = "Busca una versión en HEVC (x265 / H.265)."
     elif v.codec in ("MPEG2", "VC1", "MPEG4", "VP8", "VP9"):
-        lv.append(Level.MUSTARD)
+        lv.append(Level.SUBOPTIMAL)
         d.append(f"⚠ {clabel}: formato antiguo o poco soportado; puede fallar o verse con calidad limitada.")
     elif v.codec:
-        lv.append(Level.TERRACOTTA)
+        lv.append(Level.BLOCKED)
         d.append(f"✗ {clabel}: códec no soportado por {disp.name}.")
     else:
         d.append("? Códec de video no indicado.")
@@ -613,7 +684,6 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
         res = "4K" if w >= 3800 else "1080p" if (w >= 1900 or h >= 1060) else "720p" if w >= 1260 else f"{h}p"
         panel = disp.panel
         if panel and panel[0] < 3800 and w >= 3800:
-            lv.append(Level.MUSTARD)
             d.append(f"⚠ {w}x{h}: el TV reescalará hacia abajo a su panel HD {panel[0]}x{panel[1]}; "
                      "pierdes el detalle 4K y el archivo pesa mucho más de lo necesario.")
         elif w >= 3800:
@@ -627,37 +697,39 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
             if panel and panel[0] < 1900:
                 d.append(f"• {w}x{h} ({ar}): Full HD; el TV lo reduce a {panel[1]}p sin problema en 32\".")
             else:
+                lv.append(Level.ACCEPTABLE)
                 d.append(f"• {w}x{h} ({ar}): Full HD, se escalará a 4K: buena, pero no es 4K nativo.")
         else:
+            lv.append(Level.SUBOPTIMAL if not panel or panel[0] >= 1900 else Level.ACCEPTABLE)
             if panel and panel[0] >= 3800:
-                lv.append(Level.MUSTARD)
                 d.append(f"⚠ {w}x{h}: definición baja para un panel 4K; se verá suave.")
             else:
-                d.append(f"• {w}x{h}: resolución adecuada para esta pantalla.")
+                d.append(f"⚠ {w}x{h}: menos de 1080p; busca una versión Full HD o superior.")
     else:
         d.append("? Resolución no indicada.")
 
     fps = _fps(v.frame_rate)
     if fps and fps > disp.max_fps + 1:
-        lv.append(Level.MUSTARD)
-        d.append(f"⚠ {fps:.0f} fps supera el máximo de {disp.max_fps} Hz: se reproducirá con saltos o a menos cuadros.")
+        lv.append(Level.BLOCKED)
+        d.append(f"✗ {fps:.0f} fps supera el máximo de {disp.max_fps} Hz: se reproducirá con saltos o a menos cuadros.")
 
     # --- HDR / Dolby Vision ---
-    hdr_label, extra, hlv = "SDR", "", Level.SAGE
+    hdr_label, extra, hlv = "SDR", "", Level.OPTIMAL
+    hdr_full = True          # False si el panel tiene que recortar fuerte el brillo HDR
     p = v.dv_profile
     has_base = v.dv_compat == "hdr10" or (v.dv_compat == "" and (v.hdr10 or v.transfer == "PQ"))
     hdr_path = False   # True -> evaluar como HDR10/HDR10+ más abajo
     if v.is_dolby_vision:
         pname = f"Perfil {p}" if p and p > 0 else "perfil no indicado"
         if disp.dolby_vision and (p in (5, 8, 9, 10, -1, None) or p == 4):
-            hlv, hdr_label = Level.SAGE, "Dolby Vision"
+            hlv, hdr_label = Level.OPTIMAL, "Dolby Vision"
             extra = pname
             d.append(f"✓ Dolby Vision {pname}: {disp.name} lo decodifica de forma nativa.")
             if is_player:
                 d.append("• Requiere que tu TV también acepte Dolby Vision; si no (p. ej. Samsung), el reproductor "
                          "usará la capa HDR10 cuando exista. Con Perfil 5 sin TV Dolby Vision verías colores alterados.")
         elif p == 5:
-            hlv, hdr_label = Level.TERRACOTTA, "Dolby Vision Perfil 5"
+            hlv, hdr_label = Level.BLOCKED, "Dolby Vision Perfil 5"
             d.append(f"✗ Dolby Vision Perfil 5 (sin capa base HDR10): {disp.name} no tiene Dolby Vision y este perfil "
                      "no trae respaldo HDR10. Se verá con colores alterados (tonos verdes/morados).")
             vd.action = "Busca otra versión en HDR10, HDR10+ o Dolby Vision Perfil 8 (híbrido DV+HDR10)."
@@ -667,13 +739,13 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
             d.append(f"✓ Dolby Vision {pname} + HDR10 compatible: {disp.name} no usa la capa Dolby Vision, pero leerá "
                      "automáticamente la capa base HDR10 incluida en el archivo, manteniendo el brillo y color HDR.")
         elif v.dv_compat == "sdr":
-            hlv, hdr_label = Level.MUSTARD, "SDR"
+            hlv, hdr_label = Level.ACCEPTABLE, "SDR"
             d.append("⚠ Dolby Vision con capa base SDR: se mostrará la versión SDR (sin HDR).")
         elif v.dv_compat == "hlg":
             hdr_path = True
             hdr_label = "HLG"
         else:
-            hlv, hdr_label = Level.MUSTARD, f"Dolby Vision ({pname})"
+            hlv, hdr_label = Level.SUBOPTIMAL, f"Dolby Vision ({pname})"
             d.append("⚠ Dolby Vision sin capa base HDR10 identificada. Si es Perfil 5, se verá con colores alterados.")
     elif v.hdr10plus or v.hdr10 or v.transfer == "PQ" or v.hlg:
         hdr_path = True
@@ -683,19 +755,21 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
         peak = _peak_nits(v)
         q = disp.hdr_quality
         if not disp.hdr10 or q == "none":
-            hlv = Level.MUSTARD
+            hlv = Level.SUBOPTIMAL
             d.append(f"⚠ {hdr_label}: {disp.name} no tiene HDR. Perderá el rango dinámico (colores más apagados o "
                      "lavados); una versión SDR se vería igual o mejor.")
         elif q == "bright_limited" and peak and disp.hdr_nits_limit and peak > disp.hdr_nits_limit:
-            hlv = Level.MUSTARD
-            d.append(f"⚠ {hdr_label} masterizado a {peak:g} nits: el panel (~300 nits) hará tone-mapping fuerte y la "
+            hlv = Level.ACCEPTABLE
+            hdr_full = False
+            nits = f"~{disp.panel_nits} nits" if disp.panel_nits else "brillo limitado"
+            d.append(f"⚠ {hdr_label} masterizado a {peak:g} nits: el panel ({nits}) hará tone-mapping fuerte y la "
                      "imagen puede verse oscura. Sube «Brillo de sombras/Contraste» o prefiere versiones SDR.")
         elif q == "no_local_dimming":
-            hlv = Level.MUSTARD
-            d.append(f"⚠ {hdr_label}: compatible, pero un panel sin atenuación local muestra el HDR con negros "
+            hlv = Level.OPTIMAL
+            d.append(f"• {hdr_label}: compatible, pero un panel sin atenuación local muestra el HDR con negros "
                      "grisáceos y brillo limitado.")
         else:
-            hlv = Level.SAGE
+            hlv = Level.OPTIMAL
             if v.hdr10plus and disp.hdr10plus:
                 d.append("✓ HDR10+ (metadatos dinámicos): soporte nativo, máximo aprovechamiento escena por escena.")
             elif v.hdr10plus:
@@ -707,13 +781,13 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
             if is_player:
                 d.append("• El resultado HDR final depende de tu TV.")
     elif not v.is_dolby_vision:
-        if disp.hdr_quality == "full":
-            hlv = Level.MUSTARD
+        if disp.hdr10 and disp.hdr_quality != "none":
             bits = f"{v.bit_depth}-bit" if v.bit_depth else "8-bit"
-            d.append(f"⚠ SDR ({bits} / BT.709): imagen correcta, pero no aprovecha el HDR del equipo.")
+            d.append(f"• SDR ({bits} / BT.709): imagen correcta, pero no aprovecha el HDR del equipo.")
         else:
             d.append("✓ SDR: adecuado para este panel.")
     lv.append(hlv)
+    hdr_shown = hlv == Level.OPTIMAL and hdr_label != "SDR" and hdr_full
 
     pk = _peak_nits(v)
     if pk:
@@ -727,7 +801,7 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
     if br and disp.max_bitrate_mbps and br > disp.max_bitrate_mbps * 1000:
         lvl = Level(disp.bitrate_level)
         lv.append(lvl)
-        mark = "✗" if lvl == Level.TERRACOTTA else "⚠"
+        mark = "✗" if lvl >= Level.BLOCKED else "⚠"
         d.append(f"{mark} Bitrate {br / 1000:.0f} Mb/s supera lo que {disp.name} maneja con fluidez "
                  f"(~{disp.max_bitrate_mbps:g} Mb/s por USB 2.0): habrá cortes o lentitud.")
     elif br and br > 90_000:
@@ -736,28 +810,43 @@ def evaluate_video(rep: MediaReport, disp: DisplayProfile) -> Verdict:
     # --- Sistema de archivos ---
     fs = (rep.filesystem or "").upper()
     if fs and fs not in disp.filesystems:
-        lv.append(Level.MUSTARD)
+        lv.append(Level.FIXABLE)
         d.append(f"⚠ Tu disco está en {fs}. {disp.fs_note or 'Formato de disco no compatible.'}")
     elif disp.fs_note and not fs:
         d.append(f"• {disp.fs_note}")
     if "FAT32" in disp.filesystems and len(disp.filesystems) == 1 and (rep.size_bytes or 0) > 4 * 1024 ** 3:
-        lv.append(Level.MUSTARD)
+        lv.append(Level.SUBOPTIMAL)
         d.append("⚠ El archivo pesa más de 4 GB: no cabe en un disco FAT32 (el único que este equipo lee nativo).")
     for n in disp.notes:
         d.append(f"• {n}")
 
     vd.level = worst(*lv) if lv else Level.GREY
-    quality = {Level.SAGE: "Máxima calidad", Level.MUSTARD: "Compatible, mejorable",
-               Level.TERRACOTTA: "No recomendado", Level.GREY: "Sin datos"}[vd.level]
+    # ¿Aprovecha las capacidades del equipo? → Máxima Calidad
+    if vd.level == Level.OPTIMAL and w and h:
+        panel = disp.panel
+        if panel is None:
+            full_res = w >= 3800
+        elif panel[0] >= 3800:
+            full_res = w >= 3800
+        else:                                    # panel HD: basta con cubrirlo sin pasarse a 4K
+            full_res = (w >= panel[0] - 10 or h >= panel[1] - 10) and w < 3800
+        has_hdr = disp.hdr10 and disp.hdr_quality != "none"
+        uses_range = hdr_shown if has_hdr else hdr_label == "SDR"
+        if full_res and uses_range:
+            vd.level = Level.MAX
+    quality = vd.label
     bracket = f" [{extra}]" if extra else ""
-    if v.is_dolby_vision and p == 5 and hlv == Level.TERRACOTTA:
+    if v.is_dolby_vision and p == 5 and hlv == Level.BLOCKED:
         vd.headline = f"{res} Dolby Vision Perfil 5 — Colores alterados".strip()
     else:
         vd.headline = f"{res} {hdr_label}{bracket} — {quality}".strip()
     if not vd.action:
-        vd.action = {Level.SAGE: "Reproduce directo.",
-                     Level.MUSTARD: "Se puede ver; revisa los avisos.",
-                     Level.TERRACOTTA: "Busca otra versión del archivo."}.get(vd.level, "")
+        vd.action = {Level.MAX: "Reproduce directo: aprovecha al máximo tu pantalla.",
+                     Level.OPTIMAL: "Reproduce directo.",
+                     Level.ACCEPTABLE: "Reproduce directo, sin aprovechar todo el equipo.",
+                     Level.FIXABLE: "Se arregla fácil: revisa los avisos.",
+                     Level.SUBOPTIMAL: "Se puede ver, pero conviene buscar una versión mejor.",
+                     Level.BLOCKED: "Busca otra versión del archivo."}.get(vd.level, "")
     return vd
 
 
@@ -772,15 +861,34 @@ class Route:
     delivered: str = ""     # lo que llega a la barra/altavoces
     core: bool = False      # llega transcodificado (con pérdida / sin Atmos)
     risk: bool = False      # riesgo de mapeo de canales (voces en el parlante derecho)
+    ch: int = 0             # canales que de verdad se aprovechan (2 si hay downmix a estéreo)
 
     @property
     def ok(self) -> bool:
-        return self.level in (Level.SAGE, Level.MUSTARD)
+        """La pista suena (aunque sea con el mapeo cruzado)."""
+        return Level.MAX <= self.level <= Level.SUBOPTIMAL
+
+    @property
+    def tag(self) -> str:
+        return MAPPING_TEXT if self.risk else LEVEL_TEXT[self.level]
 
 
 ARC_SAFE = {"EAC3", "AC3", "PCM"}
 MODE_930_ATMOS = "Barra en modo Standard: decodifica Atmos nativo con los 9.1.4 canales reales."
 MODE_SURR = "Barra en modo Adaptive Sound o Surround para simular altura en el techo."
+_ROUTE_SCORE = {Level.MAX: 6, Level.OPTIMAL: 5, Level.ACCEPTABLE: 4, Level.FIXABLE: 3, Level.SUBOPTIMAL: 2,
+                Level.GREY: 1, Level.BLOCKED: 0, Level.MISSING: 0}
+_COMMENTARY_RE = re.compile(r"comment|comentario|commentaire|kommentar|director'?s|audiodescrip|"
+                            r"audio description|descriptive", re.I)
+
+
+def _rscore(r: Route) -> int:
+    return _ROUTE_SCORE[r.level]
+
+
+def is_commentary(a: AudioTrack) -> bool:
+    """Pista de comentario / audiodescripción: nunca cuenta como pista principal de la película."""
+    return bool(_COMMENTARY_RE.search(a.title or ""))
 
 
 def _cname(a: AudioTrack) -> str:
@@ -796,14 +904,14 @@ def route_track(a: AudioTrack, disp: DisplayProfile, bar: AudioSystemProfile) ->
     # ---------------- Sin barra: altavoces propios ----------------
     if bar.is_none:
         if a.codec not in disp.decode:
-            return Route(Level.TERRACOTTA, f"{disp.name} no puede reproducir {name}: la pista quedará muda.")
+            return Route(Level.BLOCKED, f"{disp.name} no puede reproducir {name}: la pista quedará muda.")
         if ch > 2:
             if a.atmos and disp.speakers_atmos:
-                return Route(Level.SAGE, f"Atmos en los altavoces {disp.speakers} del TV (altura virtual).",
-                             delivered="altavoces del TV")
-            return Route(Level.MUSTARD, "El TV mezclará los canales a estéreo (downmix); las voces podrían sonar "
-                                        "bajas frente a los efectos.", delivered="estéreo")
-        return Route(Level.SAGE, f"Estéreo directo en los altavoces {disp.speakers}.", delivered="estéreo")
+                return Route(Level.MAX, f"Atmos en los altavoces {disp.speakers} del TV (altura virtual).",
+                             delivered="altavoces del TV", ch=ch)
+            return Route(Level.ACCEPTABLE, "El TV mezclará los canales a estéreo (downmix); las voces podrían sonar "
+                                     "bajas frente a los efectos.", delivered="estéreo", ch=2)
+        return Route(Level.OPTIMAL, f"Estéreo directo en los altavoces {disp.speakers}.", delivered="estéreo", ch=2)
 
     # ---------------- Con barra: ¿qué deja pasar la fuente? ----------------
     via_arc = False
@@ -811,7 +919,7 @@ def route_track(a: AudioTrack, disp: DisplayProfile, bar: AudioSystemProfile) ->
     if disp.direct_to_bar and not bar.hdmi_in:
         via_arc = True   # la barra no tiene HDMI IN: el reproductor va al TV y el TV la manda por ARC
         pmap = {c: v for c, v in pmap.items() if c in ARC_SAFE}
-    if bar.key == "hts20r":
+    if bar.arc_only:
         via_arc = True   # HDMI ARC / óptico: sin TrueHD/DTS-HD ni PCM multicanal
 
     p = pmap.get(a.codec)
@@ -825,8 +933,9 @@ def route_track(a: AudioTrack, disp: DisplayProfile, bar: AudioSystemProfile) ->
             if via_arc:
                 delivered_ch = 2
             if disp.samsung_usb and a.codec in ("AAC", "OPUS") and ch > 2:
-                return Route(Level.MUSTARD, "Riesgo de mapeo: el reproductor USB de Samsung suele mandar las voces "
-                                            "del canal central al parlante derecho.", MODE_SURR, "PCM", risk=True)
+                return Route(Level.SUBOPTIMAL, "Riesgo de mapeo: el reproductor USB de Samsung suele mandar las "
+                                               "voces del canal central al parlante derecho.", MODE_SURR, "PCM",
+                             risk=True, ch=ch)
             p = Pass.PASS
         else:
             p = Pass.BLOCK
@@ -834,60 +943,71 @@ def route_track(a: AudioTrack, disp: DisplayProfile, bar: AudioSystemProfile) ->
     if p == Pass.BLOCK:
         src = "El USB del TV Samsung" if disp.samsung_usb else disp.name
         why = " (la barra no tiene HDMI IN y el ARC no transporta este formato)" if via_arc and disp.direct_to_bar else ""
-        return Route(Level.TERRACOTTA, f"{src} bloquea {name}{why}: quedará muda.")
+        return Route(Level.BLOCKED, f"{src} bloquea {name}{why}: quedará muda.")
     if p == Pass.CORE:
         delivered_codec = "CORE"
         delivered_atmos = False
+        delivered_ch = min(delivered_ch, 6)
 
     # ---------------- ¿Qué hace la barra con lo que llega? ----------------
-    if bar.key == "hts20r":
+    if bar.arc_only:      # Sony HT-S20R y similares: solo AC-3 / PCM 2.0
+        short = bar.name.split("(")[0].replace("Sony Teatro en Casa", "").strip() or bar.name
         if delivered_codec == "AC3" and delivered_ch >= 6:
-            return Route(Level.SAGE, "Aprovecha al 100% los 5.1 canales reales de tu Sony HT-S20R, incluyendo "
-                                     "parlantes traseros y canal central.", delivered="AC-3 5.1")
+            return Route(Level.MAX, f"Aprovecha al 100% los 5.1 canales reales de tu {bar.name.split('(')[0].strip()}, "
+                                     "incluyendo altavoces traseros y canal central.", delivered="AC-3 5.1", ch=6)
         if delivered_codec == "EAC3":
-            return Route(Level.MUSTARD, "El HT-S20R no tiene canales de techo Atmos ni decodifica E-AC-3 nativo; "
-                                        "asegúrate de configurar la salida digital del TV en «Automático» para que el "
-                                        "TV lo convierta a Dolby Digital AC-3 5.1.", delivered="AC-3 5.1 (vía TV)")
+            return Route(Level.OPTIMAL, f"El {short} no tiene canales de techo Atmos ni decodifica E-AC-3 nativo; "
+                                     "asegúrate de configurar la salida digital del TV en «Automático» para que el "
+                                     "TV lo convierta a Dolby Digital AC-3 5.1.", delivered="AC-3 5.1 (vía TV)",
+                         ch=min(delivered_ch, 6))
         if delivered_codec == "CORE":
-            return Route(Level.MUSTARD, f"{disp.name} transcodifica {name}; llega con pérdida a la barra.", core=True)
+            return Route(Level.ACCEPTABLE, f"{disp.name} transcodifica {name}; llega con pérdida a la barra.", core=True,
+                         ch=delivered_ch)
         if delivered_codec in ("PCM", "AC3"):
-            return Route(Level.MUSTARD, "Llega en estéreo (PCM 2.0): sin traseros ni canal central reales. Usa el "
-                                        "modo de sonido envolvente de la barra.", delivered="PCM 2.0")
-        return Route(Level.TERRACOTTA, f"El HT-S20R no decodifica {name}.")
+            return Route(Level.ACCEPTABLE, "Llega en estéreo (PCM 2.0): sin altavoces traseros ni canal central reales. Usa el "
+                                     "modo de sonido envolvente de la barra.", delivered="PCM 2.0", ch=2)
+        return Route(Level.BLOCKED, f"El {short} no decodifica {name}.")
 
     if delivered_codec not in bar.accepts and delivered_codec != "CORE":
-        return Route(Level.TERRACOTTA, f"{bar.name} no decodifica {name}.")
+        return Route(Level.BLOCKED, f"{bar.name} no decodifica {name}.")
 
-    max_codec = (delivered_atmos and delivered_codec in ("EAC3", "TRUEHD")) or \
-        (delivered_codec == "DTSX" and bar.dtsx)
-    if bar.key == "q930c":
+    eff = min(delivered_ch, 8)
+    max_codec = bar.atmos and ((delivered_atmos and delivered_codec in ("EAC3", "TRUEHD")) or
+                               (delivered_codec == "DTSX" and bar.dtsx))
+    if bar.layout == "9.1.4":
         if max_codec:
             what = "TrueHD Atmos sin pérdida" if delivered_codec == "TRUEHD" else \
                 "DTS:X" if delivered_codec == "DTSX" else "Dolby Atmos"
-            return Route(Level.SAGE, f"Máximo provecho 9.1.4: {what} con voces centradas, traseros y sonido real "
-                                     "desde el techo.", MODE_930_ATMOS, "bitstream")
+            return Route(Level.MAX, f"Máximo provecho 9.1.4: {what} con voces centradas, altavoces traseros y sonido real "
+                                     "desde el techo.", MODE_930_ATMOS, "bitstream", ch=eff)
         if delivered_codec == "CORE":
-            return Route(Level.MUSTARD, f"{disp.name} transcodifica {name}: llega sin Atmos/sin pérdida. Traseros "
-                                        "activos, techo simulado.", MODE_SURR, core=True)
+            return Route(Level.ACCEPTABLE, f"{disp.name} transcodifica {name}: llega sin Atmos/sin pérdida. Altavoces "
+                                        "traseros activos, techo simulado.", MODE_SURR, core=True, ch=eff)
         if delivered_ch >= 6:
-            return Route(Level.MUSTARD, "Envolvente 5.1/7.1: traseros físicos activos y voces centradas; la altura del "
-                                        "techo es simulada.", MODE_SURR)
-        return Route(Level.MUSTARD, "Solo estéreo: no activa traseros ni techo reales.", "Modo Surround para expandir.")
+            return Route(Level.OPTIMAL, "Envolvente 5.1/7.1: altavoces traseros activos y voces centradas; la altura del "
+                                     "techo es simulada.", MODE_SURR, ch=eff)
+        return Route(Level.ACCEPTABLE, "Solo estéreo: no activa los altavoces traseros ni el techo.", "Modo Surround para expandir.",
+                     ch=2)
 
-    if bar.key == "q600c":
+    if bar.layout == "3.1.2":
         if max_codec:
-            return Route(Level.SAGE, "Aprovecha al máximo los 3.1.2 canales (voces en canal central + efectos de "
-                                     "techo reales).", "Modo Standard.", "bitstream")
-        if delivered_ch >= 6 or delivered_codec == "CORE":
-            return Route(Level.MUSTARD, "Usa el canal central para voces claras, pero no activa los canales de techo "
-                                        "nativos (usar modo Surround/Adaptive).", MODE_SURR,
-                         core=delivered_codec == "CORE")
-        return Route(Level.MUSTARD, "Solo estéreo: sin canal central dedicado ni techo.", "Modo Surround.")
+            return Route(Level.MAX, "Aprovecha al máximo los 3.1.2 canales (voces en canal central + efectos de "
+                                     "techo reales).", "Modo Standard.", "bitstream", ch=eff)
+        if delivered_codec == "CORE":
+            return Route(Level.ACCEPTABLE, f"{disp.name} transcodifica {name}: llega con pérdida y sin Atmos. Usa el canal "
+                                        "central para voces claras (modo Surround/Adaptive para el techo).", MODE_SURR,
+                         core=True, ch=eff)
+        if delivered_ch >= 6:
+            return Route(Level.OPTIMAL, "Usa el canal central para voces claras, pero no activa los canales de techo "
+                                     "nativos (usar modo Surround/Adaptive).", MODE_SURR, ch=eff)
+        return Route(Level.ACCEPTABLE, "Solo estéreo: sin canal central dedicado ni techo.", "Modo Surround.", ch=2)
 
     # Barra genérica
     if max_codec:
-        return Route(Level.SAGE, "Máximo provecho del sistema de audio.")
-    return Route(Level.MUSTARD, "Compatible sin aprovechar todos los canales.")
+        return Route(Level.MAX, "Máximo provecho del sistema de audio.", ch=eff)
+    if delivered_codec == "CORE":
+        return Route(Level.ACCEPTABLE, f"{disp.name} transcodifica {name}: llega con pérdida.", core=True, ch=eff)
+    return Route(Level.OPTIMAL, "Compatible sin aprovechar todos los canales.", ch=eff)
 
 
 def _lang_pref(a: AudioTrack) -> int:
@@ -900,11 +1020,18 @@ def _convert_target(disp: DisplayProfile, bar: AudioSystemProfile) -> tuple[str,
     return ("ac3", "640k") if disp.prefer_ac3 else ("eac3", "768k")
 
 
+def _quality(r: Route) -> tuple[int, int]:
+    """Para comparar la pista elegida con la conversión: (nivel, canales aprovechados).
+    Un núcleo DTS transcodificado ya es Aceptable (con pérdida): convertirlo a 5.1 sí lo mejora."""
+    return (_rscore(r), r.ch)
+
+
 def evaluate_audio(rep: MediaReport, disp: DisplayProfile, bar: AudioSystemProfile, diag: Diagnosis) -> Verdict:
     vd = Verdict(bar.name if not bar.is_none else f"Audio · {disp.name}")
     tracks = rep.audios
     if not tracks:
-        vd.headline = "Sin información de audio"
+        vd.level = Level.MISSING
+        vd.headline = "Sin pistas de audio"
         vd.details.append("No se encontró ninguna pista de audio." +
                           (" El texto pegado parece cortado." if rep.truncated else ""))
         return vd
@@ -915,30 +1042,43 @@ def evaluate_audio(rep: MediaReport, disp: DisplayProfile, bar: AudioSystemProfi
         flags = [x for x in ("por defecto" if a.default else "", "forzada" if a.forced else "") if x]
         info = " · ".join(x for x in [a.channels_label if a.channels else "", language_label(a.language),
                                       a.title, ", ".join(flags)] if x)
-        diag.audio_tracks.append(TrackStatus(f"Audio #{a.index}", r.level, audio_label(a.codec, a.atmos), info, r.msg))
+        msg = r.msg + (" Es un comentario: no es la banda sonora principal." if is_commentary(a) and r.ok else "")
+        diag.audio_tracks.append(TrackStatus(f"Audio #{a.index}", r.level, audio_label(a.codec, a.atmos), info, msg,
+                                             tag=r.tag))
 
     def key(a: AudioTrack):
         r = routes[a.index]
-        return (_SCORE[r.level], not r.core, a.atmos, a.channels or 0, _lang_pref(a))
+        return (_rscore(r), not r.core, a.atmos, r.ch, a.channels or 0, _lang_pref(a))
 
-    primary = next((a for a in tracks if a.default), tracks[0])
+    # Idioma principal: la pista por defecto que no sea un comentario (o la primera que no lo sea).
+    film = [a for a in tracks if not is_commentary(a)] or tracks
+    primary = next((a for a in film if a.default), film[0])
+    diag.main_language = primary.language
     same = [a for a in tracks if same_language(a.language, primary.language)]
+    main = [a for a in same if not is_commentary(a)] or same
+    comments = [a for a in same if a not in main]
     others = [a for a in tracks if a not in same]
-    best_same = max(same, key=key)
-    rb = routes[best_same.index]
     prim_desc = f"Audio #{primary.index} ({_cname(primary)})"
     lang_p = language_label(primary.language)
 
-    if rb.ok:
-        vd.level = rb.level
-        chosen = best_same
+    best_main = max((a for a in main if routes[a.index].ok), key=key, default=None)
+    best_comment = max((a for a in comments if routes[a.index].ok), key=key, default=None)
+    chosen: Optional[AudioTrack] = None          # pista que se recomienda escuchar
+    cur_q = (-1, 0)                              # calidad actual del idioma principal (para la conversión)
+    primary_headline = False
+
+    if best_main is not None:
+        chosen = best_main
+        rb = routes[chosen.index]
+        vd.level, vd.tag = rb.level, rb.tag
+        cur_q = _quality(rb)
         if chosen is primary:
-            vd.headline = f"Audio #{chosen.index} [{_cname(chosen)}] — " + (
-                "Máximo provecho" if rb.level == Level.SAGE else "Compatible, mejorable")
+            primary_headline = True
             vd.action = "Reproduce directo: no hay que cambiar de pista."
         else:
             vd.headline = f"Cambiar a Audio #{chosen.index} [{_cname(chosen)}] en el reproductor"
             if not routes[primary.index].ok:
+                vd.level, vd.tag = Level.FIXABLE, ""          # se arregla cambiando de pista
                 vd.action = (f"{prim_desc} será ignorado, pero este archivo YA INCLUYE Audio #{chosen.index} "
                              f"({_cname(chosen)}). Solo cambia a la Pista {chosen.index} en el menú de audio; no "
                              "necesitas convertir ni descargar otra versión.")
@@ -946,48 +1086,64 @@ def evaluate_audio(rep: MediaReport, disp: DisplayProfile, bar: AudioSystemProfi
                 vd.action = (f"{prim_desc} es la pista por defecto, pero Audio #{chosen.index} rinde más en este "
                              "equipo. Selecciónala en el menú de audio.")
         vd.details.append(rb.msg)
+        if rb.mode:
+            vd.details.append(rb.mode)
+        # ¿Pierde calidad frente a otra pista (bloqueada) del mismo idioma?
+        lost_atmos = [a for a in main if a.atmos and not chosen.atmos and not routes[a.index].ok
+                      and (bar.atmos or (bar.is_none and disp.speakers_atmos))]
+        if lost_atmos and vd.level < Level.FIXABLE:
+            vd.level, vd.tag = Level.FIXABLE, ""
+            vd.details.append(f"⚠ Audio #{lost_atmos[0].index} ({_cname(lost_atmos[0])}) trae Atmos pero queda muda en "
+                              "esta combinación: con la pista compatible pierdes los canales de altura.")
+    elif best_comment is not None:
+        chosen = best_comment
+        vd.level = Level.FIXABLE
+        vd.headline = (f"En {lang_p}: {prim_desc} quedará muda — solo suena el comentario "
+                       f"(Audio #{chosen.index}, {_cname(chosen)})")
+        vd.action = (f"Audio #{chosen.index} es un comentario, no la banda sonora de la película. Convierte {prim_desc} "
+                     "a un formato compatible para escucharla completa.")
+        vd.details.append(routes[chosen.index].msg)
     else:
         good_other = max([a for a in others if routes[a.index].ok], key=key, default=None)
         if good_other:
-            vd.level = Level.MUSTARD
+            vd.level = Level.FIXABLE
             lang_o = language_label(good_other.language)
             vd.headline = f"En {lang_p}: {prim_desc} quedará muda — compatible solo en {lang_o} (Audio #{good_other.index})"
             vd.action = (f"Si te sirve {lang_o}, cambia a la Pista {good_other.index}. Para escuchar en {lang_p} hay "
                          "que convertir el audio.")
             vd.details.append(routes[good_other.index].msg)
         else:
-            vd.level = Level.TERRACOTTA
+            vd.level = Level.BLOCKED
             vd.headline = f"{prim_desc} bloqueada — sin pista compatible"
             vd.action = routes[primary.index].msg + " El archivo no trae otra pista que funcione en esta combinación."
-        chosen = None
 
-    if chosen is not None:
-        mode = routes[chosen.index].mode
-        if mode:
-            vd.details.append(mode)
-
-    # --- Conversión: ¿convertir mejoraría el resultado? ---
+    # --- Conversión: ¿convertir la mejor pista del idioma principal mejoraría lo que se escucha? ---
     codec, bitrate = _convert_target(disp, bar)
-    src_pool = sorted(same, key=lambda a: (a.codec in ("TRUEHD",) or a.codec in DTS_FAMILY or a.codec == "FLAC",
+    src_pool = sorted(main, key=lambda a: (a.codec == "TRUEHD" or a.codec in DTS_FAMILY or a.codec == "FLAC",
                                            a.channels or 0), reverse=True)
     src = src_pool[0] if src_pool else primary
     hyp = AudioTrack(index=0, codec=codec.upper(), channels=6 if (src.channels or 6) >= 6 else 2,
                      language=src.language)
     hroute = route_track(hyp, disp, bar)
-    current = vd.level if rb.ok else Level.TERRACOTTA
-    fixes_mapping = rb.ok and rb.risk and not hroute.risk and _SCORE[hroute.level] >= _SCORE[current]
-    if (_SCORE[hroute.level] > _SCORE[current] or fixes_mapping) and src.codec not in ("", "?"):
+    if hroute.ok and not hroute.risk and _quality(hroute) > cur_q and src.codec not in ("", "?"):
         diag.can_convert = True
         diag.convert_track = src
         diag.convert_codec, diag.convert_bitrate = codec, bitrate
         ch_txt = "5.1" if hyp.channels == 6 else "2.0"
         cname = "AC-3 (Dolby Digital)" if codec == "ac3" else "E-AC-3 (Dolby Digital Plus)"
         diag.convert_reason = (f"Convertir Audio #{src.index} ({_cname(src)}) a {cname} {ch_txt} @ {bitrate.replace('k', ' kb/s')} "
-                               f"→ {LEVEL_TEXT[hroute.level].lower()}: {hroute.msg}")
+                               f"→ {hroute.tag.lower()}: {hroute.msg}")
+        # La pista elegida pierde calidad frente a una bloqueada que se puede rescatar → Solucionable
+        if chosen is not None and src is not chosen and not routes[src.index].ok and vd.level < Level.FIXABLE:
+            vd.level, vd.tag = Level.FIXABLE, ""
+            vd.details.append(f"⚠ Audio #{src.index} ({_cname(src)}) queda muda y tiene más calidad que "
+                              f"Audio #{chosen.index}: conviértela para escucharla en {ch_txt}.")
         if rep.source != "file":
             vd.details.append("Antes de descargar: busca un release con pista "
                               + ("AC-3 (DD 5.1)" if codec == "ac3" else "E-AC-3 (DDP) o AC-3 (DD 5.1)")
                               + ", o descárgalo y conviértelo luego en la pestaña «Archivo Local».")
+    if primary_headline:
+        vd.headline = f"Audio #{chosen.index} [{_cname(chosen)}] — {vd.label}"
 
     # --- Ajuste de la salida del TV ---
     if not bar.is_none:
@@ -1016,20 +1172,22 @@ def _language_notes(rep: MediaReport, routes: dict, diag: Diagnosis) -> None:
             return
         ok = [a for a in tr if routes[a.index].ok]
         if ok:
-            b = max(ok, key=lambda a: _SCORE[routes[a.index].level])
-            notes.append((routes[b.index].level, f"✓ {label}: Audio #{b.index} ({_cname(b)}) funciona."))
+            b = max(ok, key=lambda a: (not is_commentary(a), _rscore(routes[a.index]), routes[a.index].ch))
+            extra = " (solo el comentario)" if is_commentary(b) else ""
+            lvl = Level.FIXABLE if is_commentary(b) else routes[b.index].level
+            notes.append((lvl, f"✓ {label}: Audio #{b.index} ({_cname(b)}) funciona{extra}."))
         else:
-            notes.append((Level.TERRACOTTA, f"✗ {label}: solo en Audio #{tr[0].index} ({_cname(tr[0])}), que quedará muda."))
+            notes.append((Level.BLOCKED, f"✗ {label}: solo en Audio #{tr[0].index} ({_cname(tr[0])}), que quedará muda."))
 
     summary(lambda c: c == "en", "Inglés")
     summary(lambda c: c == "es-419", "Español Latino")
     summary(lambda c: c == "es", "Español (variante no indicada)")
     if "es-ES" in langs and "es-419" not in langs:
         summary(lambda c: c == "es-ES", "Español de España")
-        notes.append((Level.MUSTARD, "⚠ Solo trae Español de España (Castellano), no Español Latino."))
+        notes.append((Level.ACCEPTABLE, "⚠ Solo trae Español de España (Castellano), no Español Latino."))
     if not langs & {"en", "es-419", "es-ES", "es"}:
         names = ", ".join(sorted(language_label(x) for x in langs))
-        notes.append((Level.MUSTARD, f"⚠ No trae audio en Inglés ni Español ({names})."))
+        notes.append((Level.SUBOPTIMAL, f"⚠ No trae audio en Inglés ni Español ({names})."))
 
 
 # --------------------------------------------------------------------------- #
@@ -1044,15 +1202,15 @@ def _sl(t: TextTrack) -> str:
     return SHORT_SUB.get(t.codec, t.codec or "formato no indicado")
 
 
-def evaluate_subs(rep: MediaReport, disp: DisplayProfile, diag: Diagnosis, latino_ok: bool) -> Verdict:
+def evaluate_subs(rep: MediaReport, disp: DisplayProfile, diag: Diagnosis, spanish_audio: bool) -> Verdict:
     vd = Verdict("Subtítulos")
     texts = rep.texts
     for t in texts:
         if t.is_text_based:
-            lvl, txt = Level.SAGE, "Compatible nativo (texto)."
+            lvl, txt = Level.OPTIMAL, "Compatible nativo (texto)."
         elif t.codec in IMAGE_SUBS:
-            lvl, txt = (Level.SAGE, "Subtítulo de imagen: este reproductor lo muestra bien.") if disp.pgs_ok else \
-                (Level.MUSTARD, "Subtítulo de imagen: suele fallar o verse mal en Samsung por USB.")
+            lvl, txt = (Level.OPTIMAL, "Subtítulo de imagen: este reproductor lo muestra bien.") if disp.pgs_ok else \
+                (Level.FIXABLE, "Subtítulo de imagen: suele fallar en Samsung por USB; usa un .srt.")
         else:
             lvl, txt = Level.GREY, "Formato no indicado."
         info = " · ".join(x for x in [language_label(t.language), t.kind, t.title,
@@ -1078,7 +1236,7 @@ def evaluate_subs(rep: MediaReport, disp: DisplayProfile, diag: Diagnosis, latin
     best_es, best_en = pick(ES), pick(("en",))
     if best_es or best_en:
         main = best_es or best_en
-        vd.level = Level.SAGE
+        vd.level = Level.OPTIMAL
         vd.headline = f"Usa Text #{main.index} ({_sl(main)}, {language_label(main.language)})"
         alt = [t for t in image if t is not main and same_language(t.language, main.language)]
         vd.action = (f"Usa Text #{main.index} ({_sl(main)}) en lugar de Text #{alt[0].index} ({_sl(alt[0])})."
@@ -1095,36 +1253,46 @@ def evaluate_subs(rep: MediaReport, disp: DisplayProfile, diag: Diagnosis, latin
             vd.details.append("No hay subtítulos completos en español. " + ext)
     elif [t for t in image if t.language in ES + ("en",)]:
         t = next(t for t in image if t.language in ES + ("en",))
-        vd.level = Level.MUSTARD
+        vd.level = Level.FIXABLE
         vd.headline = f"Solo subtítulos de imagen ({_sl(t)}) en {language_label(t.language)}"
         vd.action = ext
         vd.details.append("Los subtítulos PGS/VobSub suelen fallar o verse mal en televisores Samsung por USB.")
     elif [t for t in forced if t.language in ES + ("en",)]:
         f = next(t for t in forced if t.language in ES + ("en",))
-        vd.level = Level.MUSTARD
+        vd.level = Level.FIXABLE
         vd.headline = f"Solo forzados: Text #{f.index} ({language_label(f.language)})"
         vd.action = "Los forzados solo traducen carteles. Para la película completa: " + ext
     elif [t for t in texts if t.codec in ("", "?") and t.language in ES + ("en",)]:
         t = next(t for t in texts if t.codec in ("", "?") and t.language in ES + ("en",))
-        vd.level = Level.MUSTARD
+        vd.level = Level.FIXABLE
         vd.headline = f"Subtítulos en {language_label(t.language)} (formato no indicado)"
         vd.action = f"Si son SRT funcionarán; si son PGS podrían fallar. Ten a mano «{srt}»."
     elif texts:
-        vd.level = Level.MUSTARD
+        vd.level = Level.MISSING
         langs = ", ".join(sorted({language_label(t.language) for t in texts}))
         vd.headline = f"Sin subtítulos en Español ni Inglés (solo: {langs})"
         vd.action = ext
-    elif latino_ok:
-        vd.level = Level.SAGE
-        vd.headline = "Sin subtítulos internos — el audio en Español Latino no los requiere"
+    elif spanish_audio:
+        vd.level = Level.OPTIMAL
+        vd.headline = f"Sin subtítulos internos — el audio en {language_label(diag.main_language)} no los requiere"
         vd.action = "Si los quieres igualmente: " + ext
     else:
-        vd.level = Level.MUSTARD
+        vd.level = Level.MISSING
         vd.headline = "El archivo no trae subtítulos internos"
         vd.action = ext
     if rep.truncated and not texts:
         vd.details.append("El texto pegado parece cortado: puede que falten los bloques «Text».")
-    return _apply_external_subs(vd, rep, disp)
+    if vd.level in NEEDS_SUBS and spanish_audio:
+        # Audio principal en español: los subtítulos son opcionales.
+        vd.details.insert(0, f"Pistas internas: {vd.headline}")
+        vd.level = Level.OPTIMAL
+        vd.headline = f"El audio principal está en {language_label(diag.main_language)}: no necesitas subtítulos"
+        vd.action = "Si los quieres igualmente: " + ext
+    vd = _apply_external_subs(vd, rep, disp)
+    if vd.level in NEEDS_SUBS:
+        vd.details.append("Se soluciona con «Buscar Subtítulos en OpenSubtitles»: descarga un .srt con el nombre "
+                          "exacto del video.")
+    return vd
 
 
 def _apply_external_subs(vd: Verdict, rep: MediaReport, disp: DisplayProfile) -> Verdict:
@@ -1136,15 +1304,15 @@ def _apply_external_subs(vd: Verdict, rep: MediaReport, disp: DisplayProfile) ->
     internal = f"Pistas internas: {vd.headline}" if vd.headline else ""
     if exact:
         name = os.path.basename(exact[0])
-        out = Verdict(vd.component, Level.SAGE, f"Subtítulo externo listo: «{name}»",
+        out = Verdict(vd.component, Level.OPTIMAL, f"Subtítulo externo listo: «{name}»",
                       "Está junto al video con el mismo nombre: se carga automáticamente al reproducir.")
     else:
         name = os.path.basename(rep.external_subs[0])
         if disp.samsung_usb:
-            out = Verdict(vd.component, Level.MUSTARD, f"Subtítulo externo con sufijo: «{name}»",
+            out = Verdict(vd.component, Level.FIXABLE, f"Subtítulo externo con sufijo: «{name}»",
                           f"Los TV Samsung por USB solo cargan el nombre exacto: renómbralo a «{rep.stem}.srt».")
         else:
-            out = Verdict(vd.component, Level.SAGE, f"Subtítulo externo listo: «{name}»",
+            out = Verdict(vd.component, Level.OPTIMAL, f"Subtítulo externo listo: «{name}»",
                           "El reproductor lo detecta junto al video (sufijo de idioma admitido).")
     out.details = [d for d in [internal] if d] + [p for p in rep.external_subs[1:]]
     return out
@@ -1218,8 +1386,8 @@ def diagnose(rep: MediaReport, display: str | DisplayProfile = DEFAULT_DISPLAY,
         diag.search_title = _search_title(rep.stem)
     diag.tv = evaluate_video(rep, disp)
     diag.audio = evaluate_audio(rep, disp, bar, diag)
-    latino_ok = any(a.language == "es-419" and route_track(a, disp, bar).ok for a in rep.audios)
-    diag.subs = evaluate_subs(rep, disp, diag, latino_ok)
+    spanish_audio = bool(rep.audios) and is_spanish(diag.main_language)
+    diag.subs = evaluate_subs(rep, disp, diag, spanish_audio)
     diag.glossary_terms = _glossary_terms(rep)
     return diag
 

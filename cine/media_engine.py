@@ -31,16 +31,24 @@ class MediaEngineError(RuntimeError):
 # --------------------------------------------------------------------------- #
 #  Rutas de ejecutables y recursos
 # --------------------------------------------------------------------------- #
+CODECS_DIR = "codecs"     # «Paquete de códecs completo»: carpeta opcional junto al .exe
+LITE_TAG = "cine-lite"    # --extra-version del FFmpeg mínimo que trae el programa
+
+
+def _app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent           # desarrollo: carpeta del proyecto
+
+
 def _candidate_dirs() -> list[Path]:
-    dirs: list[Path] = []
+    """Orden: 1) paquete de códecs completo (codecs\\), 2) FFmpeg lite incluido (bin\\), 3) PATH."""
+    app = _app_dir()
+    dirs: list[Path] = [app / CODECS_DIR]
     meipass = getattr(sys, "_MEIPASS", None)               # PyInstaller (onedir: carpeta _internal)
     if meipass:
         dirs += [Path(meipass) / "bin", Path(meipass)]
-    if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        dirs += [exe_dir / "bin", exe_dir]
-    root = Path(__file__).resolve().parent.parent           # desarrollo: <proyecto>/bin
-    dirs += [root / "bin", root]
+    dirs += [app / "bin", app]
     return dirs
 
 
@@ -50,6 +58,44 @@ def find_tool(name: str) -> Optional[str]:
         if (d / exe).is_file():
             return str(d / exe)
     return shutil.which(name)
+
+
+def codec_pack_installed() -> bool:
+    return (_app_dir() / CODECS_DIR / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")).is_file()
+
+
+_EDITION: dict[str, str] = {}
+
+
+def ffmpeg_edition() -> str:
+    """'completo' (paquete de códecs o FFmpeg del sistema), 'lite' (el incluido) o '' si no hay FFmpeg."""
+    exe = ffmpeg_path()
+    if not exe:
+        return ""
+    if exe not in _EDITION:
+        import subprocess
+        try:
+            out = subprocess.run([exe, "-hide_banner", "-version"], capture_output=True, timeout=10,
+                                 creationflags=NO_WINDOW).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        _EDITION[exe] = "lite" if LITE_TAG in out else "completo"
+    return _EDITION[exe]
+
+
+_MISSING_CODEC = re.compile(r"(decoder|encoder|demuxer|muxer|codec)[^\n]*(not found|unknown|not supported|"
+                            r"no se encontr)|Unknown (decoder|encoder|format)|Invalid data found|"
+                            r"Could not find codec parameters|unsupported codec", re.I)
+
+PACK_HINT = ("El FFmpeg «lite» que trae el programa solo incluye los códecs más usados. Descarga el "
+             "«Paquete de códecs completo» y descomprímelo junto a AnalizadorCine.exe (carpeta «codecs»).")
+
+
+def with_pack_hint(message: str) -> str:
+    """Si el error parece de un códec/formato ausente y se usa la edición lite, sugiere el paquete completo."""
+    if _MISSING_CODEC.search(message or "") and ffmpeg_edition() == "lite":
+        return f"{message}\n\n{PACK_HINT}"
+    return message
 
 
 def ffprobe_path() -> Optional[str]:
@@ -90,7 +136,8 @@ def _run_json(args: list[str], timeout: int = 60) -> dict:
     except subprocess.TimeoutExpired as e:
         raise MediaEngineError("ffprobe tardó demasiado (¿disco desconectado o archivo dañado?).") from e
     if proc.returncode != 0:
-        raise MediaEngineError(proc.stderr.decode("utf-8", "replace").strip() or f"ffprobe código {proc.returncode}")
+        raise MediaEngineError(with_pack_hint(proc.stderr.decode("utf-8", "replace").strip()
+                                              or f"ffprobe código {proc.returncode}"))
     try:
         return json.loads(proc.stdout.decode("utf-8", "replace") or "{}")
     except json.JSONDecodeError as e:
@@ -363,6 +410,52 @@ class ProbeJob:
         self.on_finished()
 
 
+class BatchProbeJob:
+    """Escáner en lote: ffprobe en un ThreadPoolExecutor (4 hilos) coordinado desde un hilo daemon.
+
+    Cada archivo va en su propio try/except: un video dañado reporta on_error y el resto sigue.
+    Los callbacks se llaman desde hilos de trabajo; la UI los re-emite como señales Qt."""
+
+    def __init__(self, files: list[Path], on_done: Callable[[str, MediaReport], None],
+                 on_error: Callable[[str, str], None], on_finished: Callable[[], None], workers: int = 4):
+        self.files = list(files)
+        self.on_done, self.on_error, self.on_finished = on_done, on_error, on_finished
+        self.workers = workers
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="ffprobe-lote", daemon=True)
+
+    def start(self) -> "BatchProbeJob":
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def _one(self, f: Path) -> None:
+        if self._stop.is_set():
+            return
+        try:
+            rep = probe_file(f)
+        except Exception as e:  # noqa: BLE001 - un archivo dañado no detiene el lote
+            if not self._stop.is_set():
+                self.on_error(str(f), str(e) or e.__class__.__name__)
+            return
+        if not self._stop.is_set():
+            self.on_done(str(f), rep)
+
+    def _run(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor, wait
+        try:
+            with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="ffprobe") as pool:
+                wait([pool.submit(self._one, f) for f in self.files])
+        finally:
+            self.on_finished()
+
+
 class ConvertJob:
     """Ejecuta ffmpeg en un hilo y reporta progreso (0-100), velocidad y resultado."""
 
@@ -420,4 +513,5 @@ class ConvertJob:
                 self.out_path.unlink()
         except OSError:
             pass
-        self.on_finished(False, "Conversión cancelada." if self._cancelled else "\n".join(list(tail)[-5:]))
+        self.on_finished(False, "Conversión cancelada." if self._cancelled
+                         else with_pack_hint("\n".join(list(tail)[-5:])))

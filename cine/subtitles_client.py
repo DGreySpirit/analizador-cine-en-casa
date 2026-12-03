@@ -45,11 +45,11 @@ TIMEOUT = 20
 
 # Etiqueta visible -> códigos de OpenSubtitles.com (no usa es-419: Latino = "ea", España = "sp")
 LANGUAGES: list[tuple[str, str]] = [
-    ("Español (Latinoamérica)", "ea"),
-    ("Español (Todos: Latino + España)", "es,ea,sp"),
-    ("Inglés", "en"),
-    ("Francés", "fr"),
-    ("Japonés", "ja"),
+    ("Español (Latinoamérica) · es-419", "ea"),
+    ("Español (todos: Latino + España) · es", "es,ea,sp"),
+    ("Inglés · en", "en"),
+    ("Francés · fr", "fr"),
+    ("Japonés · ja", "ja"),
 ]
 LATINO_FALLBACK = "es,ea"        # si "ea" no devuelve nada (muchos latinos están etiquetados "es")
 LANG_LABEL = {"ea": "Español (Latino)", "sp": "Español (España)", "es": "Español", "en": "Inglés",
@@ -79,22 +79,22 @@ class OSConfig:
 
 
 def config_path() -> Path:
-    base = os.environ.get("APPDATA") or str(Path.home())
-    return Path(base) / "AnalizadorCine" / "config.json"
+    from .config import config_path as _p
+    return _p()
 
 
 def load_config() -> OSConfig:
-    """Lee config.json; si no existe lo crea con la API Key y User-Agent por defecto."""
-    p = config_path()
-    if p.exists():
+    """Lee la parte de OpenSubtitles de config.json; si no existe la crea con la API Key y User-Agent por defecto."""
+    from .config import read_all
+    data = read_all()
+    if data:
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
             known = {k: v for k, v in data.items() if k in OSConfig.__dataclass_fields__}
             cfg = OSConfig(**known)
             cfg.api_key = cfg.api_key or DEFAULT_API_KEY
             cfg.user_agent = cfg.user_agent or DEFAULT_USER_AGENT
             return cfg
-        except (OSError, ValueError, TypeError):
+        except TypeError:
             pass
     cfg = OSConfig()
     save_config(cfg)
@@ -102,9 +102,11 @@ def load_config() -> OSConfig:
 
 
 def save_config(cfg: OSConfig) -> None:
-    p = config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
+    """Escribe solo los campos de OpenSubtitles: conserva la sección "app" (preferencias de la interfaz)."""
+    from .config import read_all, write_all
+    data = read_all()
+    data.update(asdict(cfg))
+    write_all(data)
 
 
 # --- DPAPI (CryptProtectData): la contraseña nunca se guarda en texto plano ---

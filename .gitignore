@@ -20,3 +20,6 @@ assets/Code_Generated_Image.png
 assets/cine_icon2.ico
 assets/cine_icon_old.png
 assets/icon_generated.jpg
+
+# FFmpeg completo local (para el paquete de códecs; no se sube)
+bin_full/
