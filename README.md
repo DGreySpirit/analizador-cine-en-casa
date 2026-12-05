@@ -53,8 +53,9 @@ basta una entrada nueva.
 - **Gestor y Conversor de Pistas de Audio (FFmpeg):** aparece en cualquier archivo local con una pista
   bloqueada o con mapeo incorrecto (TrueHD, DTS, Opus, AAC 5.1), o con 2 o más pistas de audio. Lista
   todas las pistas con su idioma, formato, peso y estado en tu equipo, y en cada una eliges
-  **Convertir** (a E-AC-3 o AC-3 según el equipo), **Conservar intacta** o **Eliminar**, además de cuál
-  queda **por defecto**. El video y los subtítulos se copian sin tocar y el original no se modifica.
+  **Convertir** (a E-AC-3 o AC-3 según el equipo), **Convertir + conservar original** (la convertida
+  queda por defecto y el TrueHD/DTS original sigue como pista extra, para un reproductor futuro con
+  passthrough sin pérdida), **Conservar intacta** o **Eliminar**, además de cuál queda **por defecto**. El video y los subtítulos se copian sin tocar y el original no se modifica.
   - **Comparador de calidad:** antes de convertir te dice si vale la pena. Convertir un TrueHD a E-AC-3
     5.1 mejora frente a un AC-3 5.1 en una barra Samsung Q; no mejora frente a un E-AC-3 Atmos (FFmpeg
     no genera Atmos) ni frente a un AC-3 640k en la Sony HT-S20R, que ya es el máximo de ese equipo. Si
@@ -95,12 +96,16 @@ traduce las siglas (DV P8, JOC, MaxFALL, PGS…) a lenguaje normal.
     llena apenas termina; un archivo dañado queda como «No se pudo leer» sin frenar el resto. Si
     cambias de equipo o de paleta, la tabla se recalcula sin volver a leer los archivos. Un clic en
     una fila abre un detalle abajo con «Convertir / Optimizar pistas de audio», «Buscar Subtítulos
-    (OpenSubtitles)» y «Abrir en Diagnóstico Completo». Tiene el filtro «Mostrar solo archivos con
+    (OpenSubtitles)», «Abrir en Diagnóstico Completo» y un botón con ícono de carpeta que abre el
+    Explorador con el archivo marcado. Tiene el filtro «Mostrar solo archivos con
     problemas».
   - **Guía y Glosario:** qué etiquetas buscar en el nombre de un release para tu equipo (Busca / Sirve
     con matices / Evita, con los colores de tu paleta) y las siglas explicadas.
-  - **Preferencias:** tema claro u oscuro, colores del semáforo (presets *Matiz Cinematográfico*,
-    *Armonía Editorial* y *Alta Separación*, o los 7 colores a mano en `#RRGGBB`), idioma de
+  - **Preferencias:** tema claro u oscuro, colores del semáforo (11 presets en escala
+    divergente: verdes/fríos de Máxima Calidad a Aceptable y cálidos de Solucionable a Faltante. Se ven
+    *Matiz Cinematográfico*, *Armonía Editorial*, *Alta Separación* y *Neon Cyberpunk*, y en «Ver más
+    presets» otros 7, entre ellos *Accesible (Okabe-Ito)* para daltonismo; o los 7 colores a mano en
+    `#RRGGBB`), idioma de
     subtítulos, nombre del `.srt` (`pelicula.srt` o `pelicula.es.srt`), bitrate de conversión,
     **idiomas de audio que conservas** (Inglés, Español Latino, Español de España, Francés…),
     actualizaciones y credenciales de OpenSubtitles.

@@ -10,12 +10,14 @@
 """
 from __future__ import annotations
 
+import os
+
 from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QObject, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLineEdit, QPushButton,
                                QProgressBar, QScrollArea, QSplitter, QStyle, QStyledItemDelegate, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -24,7 +26,8 @@ from ..media_engine import (BatchProbeJob, ConvertJob, build_plan_args, collect_
                             output_path_for, plan_output_tag, probe_file)
 from ..models import MediaReport, human_duration, human_size
 from ..theme import level_hex, level_ink, tokens
-from ..widgets import DropZone, Pill, button, esc, label, level_text_color, run_bg, shadow
+from ..widgets import (DropZone, KeepColorDelegate, Pill, button, esc, icon, label, laurel_pixmap, level_text_color,
+                       max_pill_border, run_bg, shadow)
 from .base import AppContext
 
 COLS = ["ARCHIVO", "PANTALLA", "AUDIO", "SUBTÍTULOS", "VEREDICTO", "TAMAÑO"]
@@ -79,21 +82,33 @@ class LevelPillDelegate(QStyledItemDelegate):
         painter.setFont(f)
         fm = painter.fontMetrics()
         label_txt = text.upper()
-        w = min(fm.horizontalAdvance(label_txt) + 20, option.rect.width() - 8)
+        laurel = level == Level.MAX
+        icon_w = 17 if laurel else 0
+        w = min(fm.horizontalAdvance(label_txt) + 20 + icon_w, option.rect.width() - 8)
         h = fm.height() + 8
         r = QRectF(option.rect.x() + 6, option.rect.center().y() - h / 2 + 1, w, h)
         path = QPainterPath()
         path.addRoundedRect(r, h / 2, h / 2)
         painter.fillPath(path, QColor(level_hex(level)))
-        painter.setPen(QColor(level_ink(level)))
-        painter.drawText(r, Qt.AlignCenter, fm.elidedText(label_txt, Qt.ElideRight, int(w - 12)))
+        ink = level_ink(level)
+        if laurel:
+            border = max_pill_border(level_hex(level))
+            if border != "none":                     # modo oscuro: borde sutil más claro
+                painter.setPen(QColor(border.split()[-1]))
+                painter.drawPath(path)
+            painter.drawPixmap(int(r.x() + 7), int(r.center().y() - 7), laurel_pixmap(ink, 14))
+            r = r.adjusted(icon_w, 0, 0, 0)
+        painter.setPen(QColor(ink))
+        painter.drawText(r, Qt.AlignCenter, fm.elidedText(label_txt, Qt.ElideRight, int(r.width() - 12)))
         painter.restore()
 
     def sizeHint(self, option, index):
         s = super().sizeHint(option, index)
         if index.data(ROLE_LEVEL) is not None:
             fm = option.fontMetrics
-            return QSize(fm.horizontalAdvance((index.data(Qt.DisplayRole) or "").upper()) + 40, max(s.height(), 34))
+            extra = 16 if index.data(ROLE_LEVEL) == Level.MAX else 0
+            return QSize(fm.horizontalAdvance((index.data(Qt.DisplayRole) or "").upper()) + 40 + extra,
+                         max(s.height(), 34))
         return QSize(s.width(), max(s.height(), 34))
 
 
@@ -107,6 +122,7 @@ class DetailPanel(QFrame):
     subtitlesRequested = Signal()
     openRequested = Signal()
     cancelRequested = Signal()
+    revealRequested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -174,12 +190,27 @@ class DetailPanel(QFrame):
         for b in (self.b_convert, self.b_subs):
             actions.addWidget(b)
         actions.addStretch(1)
+        self.b_reveal = QPushButton()               # solo ícono: abre el Explorador con el archivo marcado
+        self.b_reveal.setObjectName("iconButton")
+        self.b_reveal.setToolTip("Abrir ubicación del archivo")
+        self.b_reveal.setAccessibleName("Abrir ubicación del archivo")
+        self.b_reveal.setCursor(Qt.PointingHandCursor)
+        self.b_reveal.setFixedSize(38, 38)
+        self.b_reveal.setIconSize(QSize(20, 20))
+        self.b_reveal.clicked.connect(self.revealRequested.emit)
+        self.retheme()
+        actions.addWidget(self.b_reveal)
         actions.addWidget(self.b_open)
         lay.addLayout(actions)
         self.error = label("", "small")
         lay.addWidget(self.error)
 
+    def retheme(self) -> None:
+        self.b_reveal.setIcon(icon("folder", tokens().text, 20))
+
     def show_diagnosis(self, d: Diagnosis, converting: bool) -> None:
+        self.retheme()
+        self.b_reveal.setVisible(True)
         r = d.report
         self.error.setVisible(False)
         self.name.setText(r.name)
@@ -216,6 +247,7 @@ class DetailPanel(QFrame):
         self.b_open.setVisible(True)
 
     def show_error(self, path: str, msg: str) -> None:
+        self.retheme()
         self.name.setText(Path(path).name)
         self.name.setStyleSheet(f"color:{level_text_color(Level.BLOCKED)};")
         self.meta.setText(path)
@@ -228,6 +260,7 @@ class DetailPanel(QFrame):
         self.error.setVisible(True)
         for b in (self.b_convert, self.b_subs, self.b_open):
             b.setVisible(False)
+        self.b_reveal.setVisible(True)              # el archivo dañado también se puede ubicar
 
 
 class ScannerView(QWidget):
@@ -310,6 +343,8 @@ class ScannerView(QWidget):
         self.delegate = LevelPillDelegate(self.table)
         for c in LEVEL_COLS:
             self.table.setItemDelegateForColumn(c, self.delegate)
+        self.name_delegate = KeepColorDelegate(self.table)      # ARCHIVO conserva su color al seleccionarla
+        self.table.setItemDelegateForColumn(0, self.name_delegate)
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.Stretch)
         for c in range(1, len(COLS)):
@@ -322,6 +357,7 @@ class ScannerView(QWidget):
         self.detail.convertRequested.connect(self.start_conversion)
         self.detail.subtitlesRequested.connect(self._search_subs)
         self.detail.openRequested.connect(self._open_selected)
+        self.detail.revealRequested.connect(self._reveal_selected)
         self.detail.cancelRequested.connect(lambda: self.job and self.job.cancel())
 
         split = QSplitter(Qt.Vertical)
@@ -606,6 +642,20 @@ class ScannerView(QWidget):
             self.ctx.open_in_diagnosis(p, self.reports[p])
         elif p in self.errors:
             self.ctx.toast(self.errors[p], Level.BLOCKED)
+
+    def _reveal_selected(self) -> None:
+        """Explorador de Windows con el archivo seleccionado marcado."""
+        p = self.selected
+        if not p:
+            return
+        if not Path(p).is_file():
+            self.ctx.toast(f"«{Path(p).name}» ya no está en el disco (¿se movió o se borró?).", Level.FIXABLE)
+            return
+        try:
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+        except OSError as e:
+            self.ctx.toast(f"No se pudo abrir el Explorador: {e}", Level.BLOCKED)
 
     def _search_subs(self) -> None:
         p = self.selected

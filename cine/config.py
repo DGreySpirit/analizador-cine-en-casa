@@ -17,7 +17,7 @@ BITRATES = ("auto", "640k", "768k", "1024k", "1536k")
 LANGUAGE_CODES = ("en", "es-419", "es-ES", "fr", "de", "it", "pt", "ja", "ko", "zh", "ru")
 DEFAULT_AUDIO_LANGUAGES = ["en", "es-419", "es-ES"]
 DEFAULT_LEVEL_PRESET = "cinematografico"
-DEFAULT_LEVEL_COLORS = ["#D9A420", "#84A98C", "#3A5A40", "#E09F5A", "#D17A45", "#D65A4A", "#B53D32"]
+DEFAULT_LEVEL_COLORS = ["#3A5A40", "#588157", "#84A98C", "#E09F5A", "#D17A45", "#D65A4A", "#B53D32"]
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 

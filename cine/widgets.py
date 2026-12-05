@@ -10,10 +10,11 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import (QEasingCurve, QObject, QPoint, QPropertyAnimation, QSize, Qt, QTimer,
                             Signal)
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QGraphicsDropShadowEffect,
                                QGraphicsOpacityEffect, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-                               QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QSizePolicy, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from .analyzer import LEVEL_TEXT, Diagnosis, Level, TrackStatus, Verdict
 from .theme import GREY, INK_DARK, PRIMARY, level_hex, level_ink, level_text, tokens
@@ -147,6 +148,60 @@ _ICONS = {
 }
 
 
+# Laurel de festival (Nivel 1 · Máxima Calidad): dos ramas con hojas rellenas, monocromo
+_LAUREL_BRANCH = ('<path d="M11.4 21.4C6.2 19.8 3.6 15.6 3.9 10.4C4.0 8.2 4.6 6.2 5.6 4.4" fill="none" stroke-width="1.1" stroke-linecap="round"/>'
+                  '<path d="M0 -2.6C1.05 -1.3 1.05 1.3 0 2.6C-1.05 1.3 -1.05 -1.3 0 -2.6Z" transform="translate(4.6 5.2) rotate(-8) scale(1.0)" stroke="none"/>'
+                  '<path d="M0 -2.6C1.05 -1.3 1.05 1.3 0 2.6C-1.05 1.3 -1.05 -1.3 0 -2.6Z" transform="translate(3.3 9.3) rotate(-24) scale(1.0)" stroke="none"/>'
+                  '<path d="M0 -2.6C1.05 -1.3 1.05 1.3 0 2.6C-1.05 1.3 -1.05 -1.3 0 -2.6Z" transform="translate(3.6 13.6) rotate(-44) scale(1.0)" stroke="none"/>'
+                  '<path d="M0 -2.6C1.05 -1.3 1.05 1.3 0 2.6C-1.05 1.3 -1.05 -1.3 0 -2.6Z" transform="translate(5.6 17.4) rotate(-64) scale(1.0)" stroke="none"/>'
+                  '<path d="M0 -2.6C1.05 -1.3 1.05 1.3 0 2.6C-1.05 1.3 -1.05 -1.3 0 -2.6Z" transform="translate(8.9 20.0) rotate(-84) scale(1.0)" stroke="none"/>'
+                  '<path d="M0 -2.6C1.05 -1.3 1.05 1.3 0 2.6C-1.05 1.3 -1.05 -1.3 0 -2.6Z" transform="translate(7.0 8.0) rotate(30) scale(0.78)" stroke="none"/>'
+                  '<path d="M0 -2.6C1.05 -1.3 1.05 1.3 0 2.6C-1.05 1.3 -1.05 -1.3 0 -2.6Z" transform="translate(6.6 12.0) rotate(18) scale(0.78)" stroke="none"/>')
+LAUREL_TEXT = "★"          # donde solo se puede mostrar texto plano (celdas de tablas)
+
+
+def laurel_svg(color: str) -> str:
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            f'<g fill="{color}" stroke="{color}">{_LAUREL_BRANCH}</g>'
+            f'<g fill="{color}" stroke="{color}" transform="translate(24 0) scale(-1 1)">{_LAUREL_BRANCH}</g>'
+            '</svg>')
+
+
+_laurel_cache: dict[tuple[str, int], QPixmap] = {}
+
+
+def laurel_pixmap(color: str, size: int = 14) -> QPixmap:
+    """Laurel del color pedido (el de la tinta de la pastilla), a 2× para pantallas HiDPI."""
+    key = (color.upper(), size)
+    if key not in _laurel_cache:
+        pm = QPixmap()
+        svg = laurel_svg(color).replace("<svg ", f'<svg width="{size * 2}" height="{size * 2}" ', 1)
+        pm.loadFromData(svg.encode("utf-8"), "SVG")
+        pm.setDevicePixelRatio(2)
+        _laurel_cache[key] = pm
+    return _laurel_cache[key]
+
+
+def max_pill_border(bg: str) -> str:
+    """Modo oscuro: borde de 1 px un poco más claro que la pastilla de Nivel 1 para recortarla del carbón."""
+    if tokens().key != "dark":
+        return "none"
+    return f"1px solid {QColor(bg).lighter(150).name()}"
+
+
+class KeepColorDelegate(QStyledItemDelegate):
+    """Las filas seleccionadas conservan su color de texto (el del veredicto) en vez del de selección."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        fg = index.data(Qt.ForegroundRole)
+        if fg is not None:
+            brush = fg if isinstance(fg, QBrush) else QBrush(QColor(fg))
+            for group in (QPalette.Active, QPalette.Inactive):
+                option.palette.setBrush(group, QPalette.HighlightedText, brush)
+                option.palette.setBrush(group, QPalette.Text, brush)
+
+
 def icon(name: str, color: Optional[str] = None, size: int = 20) -> QIcon:
     col = color or tokens().muted
     body = _ICONS.get(name, "")
@@ -163,16 +218,30 @@ def icon(name: str, color: Optional[str] = None, size: int = 20) -> QIcon:
 #  Semáforo
 # --------------------------------------------------------------------------- #
 class Pill(QLabel):
+    _ink: str = INK_DARK
+    _laurel = False
+
     def set_level(self, level: Level, text: Optional[str] = None) -> None:
         bg, ink = level_colors(level)
-        txt = (text or LEVEL_TEXT[level]).upper()
-        self.setText(f"✦ {txt}" if level == Level.MAX else txt)
-        self.setStyleSheet(f"color:{ink}; background:{bg}; border-radius:10px; padding:4px 12px;"
+        self._ink, self._laurel = ink, level == Level.MAX
+        self.setText((text or LEVEL_TEXT[level]).upper())
+        pad = "4px 12px 4px 32px" if self._laurel else "4px 12px"
+        border = max_pill_border(bg) if self._laurel else "none"
+        self.setStyleSheet(f"color:{ink}; background:{bg}; border-radius:10px; padding:{pad}; border:{border};"
                            "font-size:11px; font-weight:700; letter-spacing:0.8px;")
-        if level == Level.MAX:
+        if self._laurel:
             gold_glow(self, 18)
         else:
             self.setGraphicsEffect(None)
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self._laurel:                       # laurel SVG con la tinta de contraste de la pastilla
+            p = QPainter(self)
+            pm = laurel_pixmap(self._ink, 16)
+            p.drawPixmap(11, (self.height() - 16) // 2, pm)
+            p.end()
 
 
 class Dot(QLabel):
@@ -336,7 +405,7 @@ class TrackTable(QTableWidget):
         for r, tr in enumerate(rows):
             color = QColor(level_text_color(tr.level))
             name = tr.level_label
-            cells = [f"●  {tr.label}", f"✦ {name}" if tr.level == Level.MAX else name, tr.codec, tr.info,
+            cells = [f"●  {tr.label}", f"{LAUREL_TEXT} {name}" if tr.level == Level.MAX else name, tr.codec, tr.info,
                      tr.verdict]
             for c, text in enumerate(cells[:self.columnCount()]):
                 it = QTableWidgetItem(text)

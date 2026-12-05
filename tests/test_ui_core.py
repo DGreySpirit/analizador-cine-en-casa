@@ -135,7 +135,7 @@ class LevelColorPrefsTests(SharedConfigTests):
     def test_default_is_cinematografico_and_custom_persists(self):
         p = config.load_prefs()
         self.assertEqual(p.level_preset, "cinematografico")
-        self.assertEqual(p.level_colors[0], "#D9A420")
+        self.assertEqual(p.level_colors[0], "#3A5A40")
         p.level_preset, p.level_colors = "custom", ["#111111"] * 7
         config.save_prefs(p)
         again = config.load_prefs()

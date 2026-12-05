@@ -14,7 +14,7 @@ from .. import __version__
 from .. import subtitles_client as sc
 from ..analyzer import LEVEL_NAME, LEVELS, Level
 from ..models import AUDIO_LANGUAGE_CHOICES
-from ..theme import LEVEL_PRESETS, PALETTES, PRIMARY, LevelColors, Palette, is_hex, level_hex
+from ..theme import FEATURED_PRESETS, LEVEL_PRESETS, PALETTES, PRIMARY, LevelColors, Palette, is_hex, level_hex
 from ..widgets import Pill, button, label, repolish, shadow
 from .base import AppContext, scroll_page
 
@@ -185,15 +185,34 @@ class PreferencesView(QWidget):
         lv = _section(lay, "COLORES DEL SEMÁFORO", "Los 7 niveles de calificación")
         lv.addWidget(label("Elige un preset o escribe tus propios colores #RRGGBB. El texto de cada pastilla "
                            "cambia solo a negro o blanco para leerse bien (contraste WCAG).", "small"))
+        # Los 4 presets principales en una fila; los otros 7 en una cuadrícula desplegable
         prow = QHBoxLayout()
         prow.setSpacing(12)
         self.presets: dict[str, PresetTile] = {}
-        for key, (name, cols) in LEVEL_PRESETS.items():
-            t = PresetTile(key, name, cols)
-            t.clicked.connect(self._pick_preset)
-            prow.addWidget(t, 1)
-            self.presets[key] = t
+        for key in FEATURED_PRESETS:
+            prow.addWidget(self._preset_tile(key), 1)
         lv.addLayout(prow)
+        more_row = QHBoxLayout()
+        self.b_more = button("Ver más presets", "link", self._toggle_more)
+        self.more_hint = label("", "small", wrap=False, select=False)
+        more_row.addWidget(self.b_more)
+        more_row.addSpacing(10)
+        more_row.addWidget(self.more_hint)
+        more_row.addStretch(1)
+        lv.addLayout(more_row)
+        self.more_box = QWidget()
+        mg = QGridLayout(self.more_box)
+        mg.setContentsMargins(0, 0, 0, 0)
+        mg.setHorizontalSpacing(12)
+        mg.setVerticalSpacing(12)
+        extra = [k for k in LEVEL_PRESETS if k not in FEATURED_PRESETS]
+        for i, key in enumerate(extra):
+            mg.addWidget(self._preset_tile(key), i // 4, i % 4)
+        for c in range(4):
+            mg.setColumnStretch(c, 1)
+        lv.addWidget(self.more_box)
+        # Si el preset activo está entre los ocultos, el desplegable arranca abierto
+        self._set_more(ctx.prefs.level_preset in extra)
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(8)
@@ -313,6 +332,8 @@ class PreferencesView(QWidget):
             t.set_selected(key == self.ctx.prefs.theme)
         for key, t in self.presets.items():
             t.set_selected(key == self.ctx.prefs.level_preset)
+        if hasattr(self, "more_hint"):
+            self._update_more_hint()
         for i, level in enumerate(LEVELS):
             c = LevelColors.colors[i]
             self.level_pills[level].set_level(level, LEVEL_NAME[level])
@@ -323,6 +344,27 @@ class PreferencesView(QWidget):
                 ed.setText(c)
 
     # ---------- semáforo ----------
+    def _preset_tile(self, key: str) -> "PresetTile":
+        name, cols = LEVEL_PRESETS[key]
+        t = PresetTile(key, name, cols)
+        t.clicked.connect(self._pick_preset)
+        self.presets[key] = t
+        return t
+
+    def _set_more(self, on: bool) -> None:
+        self.more_box.setVisible(on)
+        self.b_more.setText("Ocultar presets  ▴" if on else "Ver más presets  ▾")
+        self._update_more_hint()
+
+    def _toggle_more(self) -> None:
+        self._set_more(not self.more_box.isVisible())
+
+    def _update_more_hint(self) -> None:
+        key = self.ctx.prefs.level_preset
+        hidden = key in LEVEL_PRESETS and key not in FEATURED_PRESETS and not self.more_box.isVisible()
+        self.more_hint.setText(f"Activo: {LEVEL_PRESETS[key][0]}" if hidden else
+                               "Activo: colores personalizados" if key == "custom" else "")
+
     def _pick_preset(self, key: str) -> None:
         name, cols = LEVEL_PRESETS[key]
         self.ctx.set_level_colors(key, list(cols))

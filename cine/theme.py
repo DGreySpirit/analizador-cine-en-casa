@@ -28,14 +28,33 @@ GREY = "#A8A29E"                             # «Sin datos»
 INK_DARK, INK_LIGHT = "#141413", "#FFFFFF"   # texto sobre una pastilla de color
 
 # ---- Paletas del semáforo: 7 colores, nivel 1 (Máxima Calidad) → nivel 7 (Faltante) ----
+# Escala divergente: niveles 1–3 de profundo a suave en tonos fríos/verdes; 4–7 de claro a intenso en
+# tonos cálidos de alerta. Los 4 primeros se muestran siempre en Preferencias; el resto, en «Ver más».
 LEVEL_PRESETS: dict[str, tuple[str, tuple[str, ...]]] = {
     "cinematografico": ("Matiz Cinematográfico",
-                        ("#D9A420", "#84A98C", "#3A5A40", "#E09F5A", "#D17A45", "#D65A4A", "#B53D32")),
+                        ("#3A5A40", "#588157", "#84A98C", "#E09F5A", "#D17A45", "#D65A4A", "#B53D32")),
     "editorial": ("Armonía Editorial",
-                  ("#EAB308", "#7FB069", "#3D6B52", "#E89B4C", "#D97236", "#E05A47", "#C84630")),
+                  ("#2D5A3D", "#528C5C", "#8AB084", "#E8A84C", "#D97736", "#D94F3D", "#B23228")),
     "separacion": ("Alta Separación",
-                   ("#F59E0B", "#65A30D", "#2F6F4E", "#F58A3E", "#EA6A2C", "#E14B4B", "#B8332A")),
+                   ("#14532D", "#16A34A", "#74B854", "#EAB308", "#EA580C", "#DC2626", "#991B1B")),
+    "cyberpunk": ("Neon Cyberpunk",
+                  ("#0077B6", "#00B4D8", "#72EFDD", "#F4D35E", "#FF7B00", "#F15BB5", "#D90429")),
+    "miyazaki": ("Pastel Miyazaki",
+                 ("#4A7C59", "#74A57F", "#A9CBB7", "#F2CC8F", "#E8985E", "#E07A5F", "#B85050")),
+    "nordico": ("Cine Nórdico",
+                ("#1B4965", "#3B7A8C", "#7BA9B8", "#D9AE61", "#C97B4B", "#BC4749", "#8C2F39")),
+    "imax": ("Sala IMAX",
+             ("#0F5C56", "#149187", "#68B8B0", "#F59E0B", "#D97706", "#E11D48", "#9F1239")),
+    "latina": ("Retina Latina",
+               ("#1B5E20", "#438D48", "#81B27A", "#F2B138", "#E06D2B", "#C83E37", "#8E2424")),
+    "japandi": ("Japandi",
+                ("#344E41", "#5F7A61", "#94A89A", "#DFB15B", "#CC7351", "#B85042", "#8E3B35")),
+    "cannes": ("Festival Cannes",
+               ("#1E3A5F", "#3D6B99", "#7EA1C4", "#D4AF37", "#C97A3D", "#B8323B", "#7A1C24")),
+    "okabe": ("Accesible (Okabe-Ito)",
+              ("#005282", "#0072B2", "#56B4E9", "#E69F00", "#D55E00", "#CC79A7", "#882255")),
 }
+FEATURED_PRESETS = ("cinematografico", "editorial", "separacion", "cyberpunk")   # siempre visibles
 DEFAULT_PRESET = "cinematografico"
 _HEX_RE = __import__("re").compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -74,17 +93,36 @@ def _mix(a: str, b: str, t: float) -> str:
     return "#" + "".join(f"{v:02X}" for v in out)
 
 
+def _with_lightness(hex_color: str, lightness: float) -> str:
+    import colorsys
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    hue, _l, sat = colorsys.rgb_to_hls(r, g, b)
+    out = colorsys.hls_to_rgb(hue, max(0.0, min(1.0, lightness)), sat)
+    return "#" + "".join(f"{round(v * 255):02X}" for v in out)
+
+
 def readable_on(hex_color: str, bg: str, min_ratio: float = 4.5) -> str:
-    """El mismo tono, oscurecido (fondo claro) o aclarado (fondo oscuro) lo justo para leerse sobre `bg`.
-    4.5:1 para texto normal, 3:1 para texto grande (títulos)."""
-    if not is_hex(hex_color) or contrast_ratio(hex_color, bg) >= min_ratio:
-        return hex_color
-    target = INK_DARK if luminance(bg) > 0.4 else INK_LIGHT
-    for step in range(1, 21):
-        c = _mix(hex_color, target, step / 20)
-        if contrast_ratio(c, bg) >= min_ratio:
-            return c
-    return target
+    """El mismo tono y saturación del usuario, con la luminosidad movida lo mínimo para leerse sobre `bg`
+    (más oscuro sobre fondo claro, más claro sobre fondo oscuro). 4.5:1 texto normal, 3:1 títulos.
+    Se calcula cada vez a partir del color activo: nada queda en caché al cambiar la paleta."""
+    if not is_hex(hex_color) or not is_hex(bg) or contrast_ratio(hex_color, bg) >= min_ratio:
+        return hex_color.upper() if is_hex(hex_color) else hex_color
+    import colorsys
+    h = hex_color.lstrip("#")
+    l0 = colorsys.rgb_to_hls(*(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)))[1]
+    darker = luminance(bg) > 0.4
+    lo, hi = (0.0, l0) if darker else (l0, 1.0)          # búsqueda binaria de la luminosidad más cercana
+    if contrast_ratio(_with_lightness(hex_color, lo if darker else hi), bg) < min_ratio:
+        return INK_DARK if darker else INK_LIGHT
+    for _ in range(24):
+        mid = (lo + hi) / 2
+        ok = contrast_ratio(_with_lightness(hex_color, mid), bg) >= min_ratio
+        if darker:
+            lo, hi = (mid, hi) if ok else (lo, mid)
+        else:
+            lo, hi = (lo, mid) if ok else (mid, hi)
+    return _with_lightness(hex_color, lo if darker else hi)
 
 
 class LevelColors:
@@ -179,6 +217,8 @@ QPushButton#primary {{ background: {PRIMARY}; color: #FFFFFF; border: 0; }}
 QPushButton#primary:hover {{ background: {PRIMARY_HOVER}; color: #FFFFFF; }}
 QPushButton#primary:disabled {{ background: {t.disabled}; color: #FFFFFF; }}
 QPushButton#ghost {{ background: transparent; color: {t.muted}; font-weight: 500; }}
+QPushButton#iconButton {{ padding: 0; border-radius: 10px; }}
+QPushButton#iconButton:hover {{ border-color: {PRIMARY}; background: {t.accent_soft}; }}
 QPushButton#ghost:hover {{ color: {PRIMARY}; border-color: {PRIMARY}; }}
 QPushButton#ghost:checked {{ color: {PRIMARY}; border-color: {PRIMARY}; background: {t.accent_soft}; }}
 QPushButton#link {{ background: transparent; border: 0; padding: 4px 0; color: {PRIMARY}; font-weight: 600;
@@ -213,11 +253,11 @@ QPlainTextEdit, QTextBrowser, QListWidget, QTableWidget {{
     selection-background-color: {t.accent_soft}; selection-color: {t.text}; }}
 QPlainTextEdit {{ font-family: {MONO}; font-size: 12px; }}
 QListWidget::item {{ padding: 8px 6px; border-radius: 6px; }}
-QListWidget::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
+QListWidget::item:selected {{ background: {t.accent_soft}; }}
 QListWidget::item:hover {{ background: {t.surface_alt}; }}
 QTableWidget {{ gridline-color: transparent; padding: 0; alternate-background-color: {t.surface_alt}; }}
 QTableWidget::item {{ padding: 6px; border-bottom: 1px solid {t.border_soft}; }}
-QTableWidget::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
+QTableWidget::item:selected {{ background: {t.accent_soft}; }}
 QHeaderView::section {{ background: {t.surface}; color: {t.muted}; border: 0; border-bottom: 1px solid {t.border};
                        padding: 8px 6px; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}
 QTableCornerButton::section {{ background: {t.surface}; border: 0; }}

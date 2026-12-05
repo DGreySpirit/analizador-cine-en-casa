@@ -27,6 +27,7 @@ def _clear(layout) -> None:
     while layout.count():
         item = layout.takeAt(0)
         if item.widget():
+            item.widget().hide()               # oculto ya: deleteLater espera al bucle de eventos
             item.widget().deleteLater()
         elif item.layout():
             _clear(item.layout())

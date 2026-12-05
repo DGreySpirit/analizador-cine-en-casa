@@ -77,6 +77,8 @@ def is_spanish(code: str) -> bool:
 
 # Acciones del gestor de pistas de audio
 ACTION_CONVERT, ACTION_COPY, ACTION_DROP = "convert", "copy", "drop"
+ACTION_CONVERT_KEEP = "convert_keep"          # convertida (por defecto) + original intacta como pista extra
+CONVERTING_ACTIONS = (ACTION_CONVERT, ACTION_CONVERT_KEEP)
 
 
 # Familias de idioma: los distintos códigos ISO 639-1/639-2/nombre de un mismo idioma → una sola clave.

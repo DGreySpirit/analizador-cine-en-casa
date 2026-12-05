@@ -423,12 +423,23 @@ def _resolve_profile(prefs: AppPrefs) -> None:
         prefs.audio = v if v in AUDIO_BY_KEY else DEFAULT_AUDIO
 
 
+def _sync_preset_colors(prefs: AppPrefs) -> None:
+    """Un preset con nombre siempre usa sus colores actuales (si la app los actualiza, se adoptan);
+    solo «custom» conserva los colores escritos a mano."""
+    from .theme import LEVEL_PRESETS
+    if prefs.level_preset in LEVEL_PRESETS:
+        prefs.level_colors = list(LEVEL_PRESETS[prefs.level_preset][1])
+    elif prefs.level_preset != "custom":
+        prefs.level_preset = "custom"
+
+
 def run(argv: list[str]) -> int:
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(QIcon(resource_path(ICON_FILE)))
     prefs = load_prefs()
     _resolve_profile(prefs)
+    _sync_preset_colors(prefs)
     theme = ThemeManager(prefs.theme)
     theme.apply(app, level_colors=prefs.level_colors)
     ctx = AppContext(prefs)

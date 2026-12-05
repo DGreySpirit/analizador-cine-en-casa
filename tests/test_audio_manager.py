@@ -238,3 +238,71 @@ class UpdaterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConvertKeepOriginalTests(unittest.TestCase):
+    def test_same_stream_mapped_twice_converted_first_and_default(self):
+        from cine.models import ACTION_CONVERT_KEEP
+        rep = rep_of(TRUEHD_EN, AC3_EN, FRE)
+        plan = AudioPlan({1: ACTION_CONVERT_KEEP, 2: ACTION_DROP, 3: ACTION_COPY}, 1, "eac3", "768k")
+        args = build_plan_args(rep, plan, Path("o.mkv"))
+        joined = " ".join(args)
+        self.assertIn("-map 0:a:0 -map 0:a:0 -map 0:a:2 -map 0:s?", joined)
+        self.assertIn("-c:a:0 eac3 -b:a:0 768k -ac:a:0 6", joined)
+        self.assertIn("-c:a:1 copy", joined)                 # TrueHD original intacta
+        self.assertIn("-c:a:2 copy", joined)
+        self.assertIn("-disposition:a 0 -disposition:a:0 default", joined)
+        self.assertNotIn("-disposition:a:1 default", joined)
+        self.assertEqual(plan.output_count(rep), 3)
+
+    def test_default_on_a_later_track_shifts_by_the_extra_output(self):
+        from cine.models import ACTION_CONVERT_KEEP
+        rep = rep_of(TRUEHD_EN, AC3_EN, FRE)
+        plan = AudioPlan({1: ACTION_CONVERT_KEEP, 2: ACTION_COPY, 3: ACTION_DROP}, 2, "ac3", "640k")
+        joined = " ".join(build_plan_args(rep, plan, Path("o.mkv")))
+        self.assertIn("-c:a:0 ac3 -b:a:0 640k", joined)
+        self.assertIn("-disposition:a:2 default", joined)
+
+    def test_size_adds_converted_track_and_keeps_original(self):
+        from cine.models import ACTION_CONVERT_KEEP
+        rep = rep_of(TRUEHD_EN, AC3_EN)
+        plan = AudioPlan({1: ACTION_CONVERT_KEEP, 2: ACTION_COPY}, 1, "eac3", "1024k")
+        cur, new = estimate_plan_bytes(rep, plan)
+        self.assertEqual(new - cur, 1024 * 1000 * 7200 // 8)
+
+
+class PresetAndContrastTests(unittest.TestCase):
+    def test_eleven_presets_four_featured_default_first(self):
+        from cine.theme import DEFAULT_PRESET, FEATURED_PRESETS, LEVEL_PRESETS, is_hex
+        self.assertEqual(len(LEVEL_PRESETS), 11)
+        self.assertEqual(FEATURED_PRESETS, ("cinematografico", "editorial", "separacion", "cyberpunk"))
+        self.assertEqual(DEFAULT_PRESET, "cinematografico")
+        self.assertEqual(LEVEL_PRESETS["okabe"][1][0], "#005282")
+        for name, cols in LEVEL_PRESETS.values():
+            self.assertEqual(len(cols), 7, name)
+            self.assertTrue(all(is_hex(c) for c in cols), name)
+        self.assertEqual(list(LEVEL_PRESETS["cinematografico"][1]), config.DEFAULT_LEVEL_COLORS)
+
+    def test_readable_on_keeps_hue_and_changes_lightness_minimally(self):
+        import colorsys
+        from cine.theme import LIGHT, contrast_ratio, readable_on
+
+        def hls(c):
+            return colorsys.rgb_to_hls(*(int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+        for c in ("#72EFDD", "#F4D35E", "#F15BB5", "#84A98C"):
+            r = readable_on(c, LIGHT.bg, 4.5)
+            self.assertGreaterEqual(contrast_ratio(r, LIGHT.bg), 4.5)
+            self.assertLess(contrast_ratio(r, LIGHT.bg), 4.75, (c, r))          # lo justo, no de más
+            self.assertAlmostEqual(hls(r)[0], hls(c)[0], delta=0.02)            # mismo tono
+
+    def test_named_preset_adopts_current_colors_custom_is_kept(self):
+        from cine.ui import _sync_preset_colors
+        p = config.AppPrefs(level_preset="cinematografico", level_colors=["#D9A420"] * 7)
+        _sync_preset_colors(p)
+        self.assertEqual(p.level_colors[0], "#3A5A40")
+        c = config.AppPrefs(level_preset="custom", level_colors=["#111111"] * 7)
+        _sync_preset_colors(c)
+        self.assertEqual(c.level_colors, ["#111111"] * 7)
+        gone = config.AppPrefs(level_preset="ya-no-existe", level_colors=["#222222"] * 7)
+        _sync_preset_colors(gone)
+        self.assertEqual((gone.level_preset, gone.level_colors[0]), ("custom", "#222222"))

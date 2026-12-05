@@ -18,7 +18,8 @@ from .analyzer import (PLAN_ALL, PLAN_MAIN, PLAN_PREFERRED, PLAN_SMART, Diagnosi
 from .config import AppPrefs, effective_bitrate
 from .media_engine import (AC3_BITRATES, EAC3_BITRATES, AudioPlan, estimate_plan_bytes, out_channels,
                            track_sizes)
-from .models import (ACTION_CONVERT, ACTION_COPY, ACTION_DROP, AUDIO_LANGUAGE_CHOICES, MediaReport,
+from .models import (ACTION_CONVERT, ACTION_CONVERT_KEEP, ACTION_COPY, ACTION_DROP, AUDIO_LANGUAGE_CHOICES,
+                     CONVERTING_ACTIONS, MediaReport,
                      human_size, is_spanish, language_label)
 from .theme import level_hex, tokens
 from .widgets import Pill, button, esc, label, shadow, soft_banner
@@ -75,8 +76,11 @@ class AudioTrackDialog(QDialog):
         root.addWidget(label(f"Para {esc(equipo)} · el video y los subtítulos se copian intactos.", "small"))
 
         # Veredicto comparativo (uno por idioma con pistas problemáticas)
+        # Los avisos se crean una sola vez y se reutilizan: un deleteLater() no se ejecuta mientras el
+        # diálogo modal está en su exec(), y las copias viejas quedaban flotando sobre la tabla.
         self.banners = QVBoxLayout()
         self.banners.setSpacing(6)
+        self.banner_labels: list = []
         root.addLayout(self.banners)
 
         # Controles: presets de selección + bitrate
@@ -170,9 +174,12 @@ class AudioTrackDialog(QDialog):
         combo = QComboBox()
         ch = "5.1" if out_channels(a) == 6 else "2.0"
         combo.addItem(f"Convertir a {CODEC_NAME[self.codec]} {ch}", ACTION_CONVERT)
+        combo.addItem(f"Convertir a {CODEC_NAME[self.codec]} {ch} + conservar original", ACTION_CONVERT_KEEP)
+        combo.setItemData(1, "Deja la convertida (la que suena en tu equipo) y además la original intacta, "
+                             "para un reproductor futuro con passthrough sin pérdida.", Qt.ToolTipRole)
         combo.addItem("Conservar intacta (Copiar)", ACTION_COPY)
         combo.addItem("Eliminar pista", ACTION_DROP)
-        combo.setMinimumWidth(220)
+        combo.setMinimumWidth(300)
         combo.currentIndexChanged.connect(lambda _i, idx=a.index: self._on_action(idx))
         self.combos[a.index] = combo
         self.grid.addWidget(combo, r, 5)
@@ -216,7 +223,8 @@ class AudioTrackDialog(QDialog):
             self.radios[kept[0].index].setChecked(True)
             return                                     # el toggled vuelve a llamar a _refresh
         self._fill_banners()
-        n_conv = sum(1 for a in kept if plan.actions[a.index] == ACTION_CONVERT)
+        n_conv = sum(1 for a in kept if plan.actions[a.index] in CONVERTING_ACTIONS)
+        n_keep = sum(1 for a in kept if plan.actions[a.index] == ACTION_CONVERT_KEEP)
         n_drop = len(self.rep.audios) - len(kept)
         cur, new = estimate_plan_bytes(self.rep, plan)
         if cur and new is not None:
@@ -231,13 +239,16 @@ class AudioTrackDialog(QDialog):
             self.warning.setText("Todas las pistas están marcadas como «Eliminar»: el archivo quedaría sin audio.")
         else:
             self.savings.setStyleSheet("font-weight:600;")
-            parts = [f"{len(kept)} pista(s) en el archivo nuevo"]
+            parts = [f"{plan.output_count(self.rep)} pista(s) en el archivo nuevo"]
             if n_conv:
                 parts.append(f"{n_conv} convertida(s) a {CODEC_NAME[self.codec]} {plan.bitrate}")
+            if n_keep:
+                parts.append(f"{n_keep} original(es) conservada(s) como pista extra")
             if n_drop:
                 parts.append(f"{n_drop} eliminada(s)")
             if plan.default:
-                parts.append(f"por defecto: Audio #{plan.default}")
+                conv = plan.actions.get(plan.default) in CONVERTING_ACTIONS
+                parts.append(f"por defecto: Audio #{plan.default}" + (" convertida" if conv else ""))
             self.warning.setText(" · ".join(parts) + ". El original no se modifica.")
         nothing = bool(kept) and n_conv == 0 and n_drop == 0 and \
             plan.default == next((a.index for a in self.rep.audios if a.default), plan.default)
@@ -245,14 +256,16 @@ class AudioTrackDialog(QDialog):
         self.b_start.setToolTip("No hay cambios: todas las pistas quedan igual." if nothing else "")
 
     def _fill_banners(self) -> None:
-        while self.banners.count():
-            w = self.banners.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        for cmp in compare_all(self.rep, self.disp, self.bar, self.routes, self.codec, self.bitrate.currentData()):
+        cmps = compare_all(self.rep, self.disp, self.bar, self.routes, self.codec, self.bitrate.currentData())
+        while len(self.banner_labels) < len(cmps):
             lb = label("", "")
-            soft_banner(lb, cmp.level, f"<b>{cmp.mark}.</b> {esc(cmp.message)}")
-            self.banners.addWidget(lb)
+            self.banners.addWidget(lb)              # siempre dentro del layout superior
+            self.banner_labels.append(lb)
+        for i, lb in enumerate(self.banner_labels):
+            if i < len(cmps):
+                soft_banner(lb, cmps[i].level, f"<b>{cmps[i].mark}.</b> {esc(cmps[i].message)}")
+            else:
+                lb.setVisible(False)
 
 
 def ask_audio_plan(diag: Diagnosis, prefs: AppPrefs, parent: Optional[QWidget] = None) -> Optional[AudioPlan]:

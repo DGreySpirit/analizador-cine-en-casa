@@ -18,7 +18,7 @@ from .codecs import (audio_label, norm_audio_codec, norm_primaries, norm_sub_cod
                      norm_transfer, norm_video_codec)
 from dataclasses import dataclass, field
 
-from .models import (ACTION_CONVERT, ACTION_COPY, ACTION_DROP, AudioTrack, MediaReport, TextTrack, VideoTrack,
+from .models import (ACTION_CONVERT_KEEP, ACTION_COPY, ACTION_DROP, CONVERTING_ACTIONS, AudioTrack, MediaReport, TextTrack, VideoTrack,
                      classify_language, detect_release_type, find_imdb_id)
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".ts", ".m2ts", ".mov"}
@@ -393,7 +393,11 @@ class AudioPlan:
         return [a for a in rep.audios if self.actions.get(a.index, ACTION_COPY) != ACTION_DROP]
 
     def converts(self) -> bool:
-        return ACTION_CONVERT in self.actions.values()
+        return any(a in CONVERTING_ACTIONS for a in self.actions.values())
+
+    def output_count(self, rep: MediaReport) -> int:
+        """Pistas de audio del archivo nuevo (convertir + conservar original cuenta como dos)."""
+        return sum(2 if self.actions.get(a.index) == ACTION_CONVERT_KEEP else 1 for a in self.kept(rep))
 
 
 def out_channels(a: AudioTrack) -> int:
@@ -457,8 +461,9 @@ def estimate_plan_bytes(rep: MediaReport, plan: AudioPlan) -> tuple[Optional[int
         if act == ACTION_COPY:
             continue
         size, _ = sizes[a.index]
-        new -= size or 0
-        if act == ACTION_CONVERT and rep.duration_s:
+        if act != ACTION_CONVERT_KEEP:              # con «+ conservar original» la original sigue ahí
+            new -= size or 0
+        if act in CONVERTING_ACTIONS and rep.duration_s:
             new += int(_kbps(converted_bitrate(a, plan.codec, plan.bitrate)) * 1000 * rep.duration_s / 8)
     return cur, max(new, 0)
 
@@ -477,17 +482,25 @@ def build_plan_args(rep: MediaReport, plan: AudioPlan, out_path: Path) -> list[s
     kept = plan.kept(rep)
     if not kept:
         raise ValueError("Marca al menos una pista para conservar o convertir: el archivo quedaría sin audio.")
-    args = ["-hide_banner", "-nostdin", "-y", "-i", rep.path, "-map", "0:V:0?"]
+    # Salidas: (pista de entrada, convertir?) — «convertir + conservar» mapea el mismo stream dos veces:
+    # primero la convertida (la que puede ir por defecto) y justo después la original copiada.
+    outs: list[tuple[AudioTrack, bool]] = []
     for a in kept:
+        act = plan.actions.get(a.index, ACTION_COPY)
+        outs.append((a, act in CONVERTING_ACTIONS))
+        if act == ACTION_CONVERT_KEEP:
+            outs.append((a, False))
+    args = ["-hide_banner", "-nostdin", "-y", "-i", rep.path, "-map", "0:V:0?"]
+    for a, _conv in outs:
         args += ["-map", f"0:a:{a.index - 1}"]
     args += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0",
              "-c:v", "copy", "-c:s", "copy", "-c:t", "copy"]
     pretty = "Dolby Digital" if plan.codec == "ac3" else "Dolby Digital Plus"
-    default_out = 0
-    for o, a in enumerate(kept):
-        if a.index == plan.default:
-            default_out = o
-        if plan.actions.get(a.index) == ACTION_CONVERT:
+    default_out = None
+    for o, (a, conv) in enumerate(outs):
+        if a.index == plan.default and default_out is None:
+            default_out = o                         # la primera salida de esa pista (la convertida)
+        if conv:
             ch = out_channels(a)
             lang = a.language_raw or LANG_ISO.get(a.language, "und")
             title = f"{pretty} {'5.1' if ch == 6 else '2.0'} (convertido de {audio_label(a.codec)})"
@@ -496,7 +509,7 @@ def build_plan_args(rep: MediaReport, plan: AudioPlan, out_path: Path) -> list[s
                      f"-metadata:s:a:{o}", f"language={lang}"]
         else:
             args += [f"-c:a:{o}", "copy"]
-    args += ["-disposition:a", "0", f"-disposition:a:{default_out}", "default"]
+    args += ["-disposition:a", "0", f"-disposition:a:{default_out or 0}", "default"]
     for i, t in enumerate(rep.texts):
         if t.codec == "TX3G":                       # mov_text no cabe en MKV → SRT
             args += [f"-c:s:{i}", "srt"]

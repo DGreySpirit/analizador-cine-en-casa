@@ -20,7 +20,7 @@ from ..analyzer import NEEDS_SUBS, Diagnosis, Level, parse_text
 from ..media_engine import (VIDEO_EXTS, ConvertJob, ProbeJob, build_plan_args, ffmpeg_path, ffprobe_path,
                             output_path_for, plan_output_tag)
 from ..models import MediaReport, human_duration, human_size
-from ..widgets import (Accordion, CineCard, DropZone, Pill, TrackTable, VerdictCard, button, esc, label,
+from ..widgets import (Accordion, CineCard, DropZone, KeepColorDelegate, Pill, TrackTable, VerdictCard, button, esc, label,
                        level_colors, level_text_color)
 from ..theme import tokens
 from .base import AppContext, scroll_page
@@ -333,6 +333,7 @@ class DiagnosisView(QWidget):
             lay.addWidget(warn)
         lay.addWidget(label("ANALIZADOS EN ESTA SESIÓN", "eyebrow", wrap=False))
         self.recent = QListWidget()
+        self.recent.setItemDelegate(KeepColorDelegate(self.recent))   # el seleccionado conserva su color
         self.recent.setTextElideMode(Qt.ElideMiddle)
         self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.recent.currentItemChanged.connect(lambda cur, _p: cur and self._show_file(cur.data(Qt.UserRole)))
