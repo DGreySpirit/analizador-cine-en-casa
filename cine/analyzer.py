@@ -471,7 +471,8 @@ from dataclasses import dataclass, field  # noqa: E402
 from enum import IntEnum  # noqa: E402
 
 from .codecs import SUB_LABELS, VIDEO_LABELS, audio_label  # noqa: E402
-from .models import is_spanish, language_label, same_language  # noqa: E402
+from .models import (ACTION_CONVERT, ACTION_COPY, ACTION_DROP, is_spanish, language_family,  # noqa: E402
+                     language_label, language_matches, same_language)
 from .profiles import (AUDIO_BY_KEY, DEFAULT_AUDIO, DEFAULT_DISPLAY,  # noqa: E402
                        DISPLAY_BY_KEY, DTS_FAMILY, AudioSystemProfile,
                        DisplayProfile, Pass)
@@ -584,6 +585,15 @@ class Diagnosis:
     search_title: str = ""
     glossary_terms: list[str] = field(default_factory=list)
     main_language: str = ""          # idioma principal del audio (pista por defecto, sin comentarios)
+    audio_compare: list["AudioComparison"] = field(default_factory=list)   # ¿convertir mejora? por idioma
+    problem_tracks: list[int] = field(default_factory=list)  # Audio #N bloqueadas / mapeo / núcleo con pérdida
+
+    @property
+    def can_manage_audio(self) -> bool:
+        """Mostrar «Convertir / Optimizar pistas de audio»: archivo local con alguna pista problemática
+        (aunque haya otra compatible) o con 2+ pistas (para quitar idiomas que no se usan)."""
+        r = self.report
+        return r.source == "file" and bool(r.audios) and (bool(self.problem_tracks) or len(r.audios) >= 2)
 
     @property
     def verdicts(self) -> tuple[Verdict, Verdict, Verdict]:
@@ -1145,6 +1155,10 @@ def evaluate_audio(rep: MediaReport, disp: DisplayProfile, bar: AudioSystemProfi
     if primary_headline:
         vd.headline = f"Audio #{chosen.index} [{_cname(chosen)}] — {vd.label}"
 
+    # --- Comparador: ¿convertir la pista bloqueada mejora frente a la compatible del mismo idioma? ---
+    diag.problem_tracks = [a.index for a in tracks if is_problem(routes[a.index])]
+    diag.audio_compare = compare_all(rep, disp, bar, routes)
+
     # --- Ajuste de la salida del TV ---
     if not bar.is_none:
         if bar.eac3_via_tv_ac3:
@@ -1160,6 +1174,234 @@ def evaluate_audio(rep: MediaReport, disp: DisplayProfile, bar: AudioSystemProfi
 
     _language_notes(rep, routes, diag)
     return vd
+
+
+# --------------------------------------------------------------------------- #
+#  Comparador de calidad: convertir vs. usar la pista compatible que ya trae el archivo
+# --------------------------------------------------------------------------- #
+LOSSLESS = {"TRUEHD", "DTSHD_MA", "DTSX", "FLAC", "PCM"}
+_HIGH_SOURCE = LOSSLESS | {"DTS", "DTSHD_HRA", "DTS_ES", "DTS_EXPRESS"}     # vale la pena convertirlas
+_CODEC_NAME = {"eac3": "E-AC-3", "ac3": "AC-3"}
+
+
+def is_problem(r: Route) -> bool:
+    """Bloqueada, con mapeo incorrecto o transcodificada con pérdida por el equipo."""
+    return not r.ok or r.risk or r.core
+
+
+def _kbps(v: str | float | None) -> float:
+    try:
+        return float(str(v).lower().rstrip("k")) if v else 0.0
+    except ValueError:
+        return 0.0
+
+
+@dataclass
+class AudioComparison:
+    """Veredicto comparativo para una pista problemática de un idioma."""
+    source: AudioTrack                    # pista bloqueada / mal mapeada de más calidad
+    alternative: Optional[AudioTrack]     # mejor pista compatible del mismo idioma (None = no hay)
+    improves: bool                        # convertir mejora frente a la alternativa
+    message: str
+    codec: str = "eac3"
+    bitrate: str = "768k"
+
+    @property
+    def needed(self) -> bool:
+        return self.alternative is None
+
+    @property
+    def recommended(self) -> bool:
+        return self.improves or self.needed
+
+    @property
+    def level(self) -> Level:
+        return Level.OPTIMAL if self.recommended else Level.FIXABLE
+
+    @property
+    def mark(self) -> str:
+        return ("✓ Sí mejora la calidad (recomendado convertir)" if self.improves else
+                "Conversión necesaria" if self.needed else "✗ No mejora la calidad")
+
+
+def _alt_key(a: AudioTrack, r: Route) -> tuple:
+    return (_rscore(r), r.ch, a.atmos, a.codec in LOSSLESS, a.codec == "EAC3", a.bitrate_kbps or 0)
+
+
+def _src_key(a: AudioTrack) -> tuple:
+    return (a.codec in LOSSLESS, a.codec in _HIGH_SOURCE, a.atmos, a.channels or 0, a.bitrate_kbps or 0)
+
+
+def _target_for(src: AudioTrack, codec: str) -> AudioTrack:
+    return AudioTrack(index=0, codec=codec.upper(), channels=6 if (src.channels or 6) >= 6 else 2,
+                      language=src.language)
+
+
+def compare_conversion(src: AudioTrack, alt: Optional[AudioTrack], routes: dict, disp: DisplayProfile,
+                       bar: AudioSystemProfile, codec: Optional[str] = None,
+                       bitrate: Optional[str] = None) -> AudioComparison:
+    """¿Convertir `src` (TrueHD/DTS/AAC 5.1 problemático) a E-AC-3/AC-3 mejora frente a `alt`, la mejor
+    pista compatible que el archivo ya trae en el mismo idioma?"""
+    dcodec, dbr = _convert_target(disp, bar)
+    codec, bitrate = codec or dcodec, bitrate or dbr
+    hyp = _target_for(src, codec)
+    hr = route_track(hyp, disp, bar)
+    tname = f"{_CODEC_NAME[codec]} {'5.1' if hyp.channels == 6 else '2.0'}"
+    sdesc = f"Audio #{src.index} ({_cname(src)})"
+    lang = language_label(src.language)
+
+    def out(improves: bool, msg: str) -> AudioComparison:
+        return AudioComparison(src, alt, improves, msg, codec, bitrate)
+
+    if alt is None:
+        if not hr.ok or hr.risk:
+            return out(False, f"{sdesc} no tiene arreglo en este equipo: ni convertida a {tname} sonaría bien.")
+        return out(False, f"Sin pista alternativa compatible en {lang}: convertir {sdesc} a {tname} es "
+                          "necesario para tener audio en ese idioma.")
+
+    ar = routes[alt.index]
+    adesc = f"Audio #{alt.index} ({_cname(alt)})"
+    keep_alt = (f"Conserva Audio #{alt.index} y elimina las pistas sobrantes para ahorrar espacio.")
+    if not hr.ok or hr.risk:
+        return out(False, f"Convertir {sdesc} no sirve en este equipo. {keep_alt}")
+    # E-AC-3 Atmos (JOC) o 7.1: FFmpeg solo genera 5.1 sin Atmos
+    if (alt.atmos and ar.level == Level.MAX) or ((alt.channels or 0) > 6 and ar.ch > hr.ch):
+        return out(False, f"No conviene convertir Audio #{src.index}: FFmpeg solo genera {_CODEC_NAME[codec]} 5.1 "
+                          f"sin Atmos, por lo que perderías calidad/canales frente a Audio #{alt.index} "
+                          f"({_cname(alt)}). {keep_alt}")
+    max_fmt = codec == "ac3" and alt.codec == "AC3" and _kbps(alt.bitrate_kbps or 640) >= _kbps(bitrate) - 32
+    if max_fmt and ar.ch >= hr.ch:
+        return out(False, f"Sin mejora de calidad: Audio #{alt.index} ya está en el formato máximo de tu equipo "
+                          f"(AC-3 {'5.1' if ar.ch >= 6 else '2.0'}). Puedes conservar Audio #{alt.index} como "
+                          f"principal y eliminar Audio #{src.index} + idiomas extra para reducir peso.")
+    worse = (f"Sin mejora de calidad: {adesc} ya rinde igual o mejor que una conversión a {tname}. "
+             f"Puedes conservarla como principal y eliminar Audio #{src.index} para reducir peso.")
+    if _rscore(hr) < _rscore(ar) or (alt.codec in LOSSLESS and ar.ok and not ar.core):
+        return out(False, worse)
+    better = (f"Convertir {sdesc} a {tname} mejora la calidad y fidelidad frente a {adesc} y permite "
+              "dejarla como pista principal por defecto.")
+    if ar.ch < hr.ch:                                       # la compatible es estéreo / downmix
+        return out(True, better)
+    if src.codec not in _HIGH_SOURCE:                       # AAC/Opus 5.1: recodificar no gana fidelidad
+        return out(False, worse.replace("ya rinde igual o mejor que una conversión",
+                                        "ya es 5.1 compatible; recodificar una pista con pérdida no la mejora,"
+                                        " igual que una conversión"))
+    if alt.codec == "AC3":
+        if codec == "eac3":
+            return out(True, better)
+        return out((alt.bitrate_kbps or 640) < _kbps(bitrate) - 32, better if (alt.bitrate_kbps or 640) <
+                   _kbps(bitrate) - 32 else worse)
+    if alt.codec == "EAC3":
+        gain = (alt.bitrate_kbps or 768) < _kbps(bitrate) - 64
+        return out(gain, better if gain else worse)
+    if _rscore(hr) > _rscore(ar) or alt.codec in ("AAC", "OPUS", "MP3", "VORBIS"):
+        return out(True, better)
+    return out(False, worse)
+
+
+def _groups(tracks: list[AudioTrack]) -> dict[str, list[AudioTrack]]:
+    g: dict[str, list[AudioTrack]] = {}
+    for a in tracks:
+        g.setdefault(language_family(a.language), []).append(a)
+    return g
+
+
+def _group_plan(group: list[AudioTrack], routes: dict, disp, bar, codec=None, bitrate=None):
+    """(fuente a convertir, alternativa compatible, comparación) para un idioma."""
+    film = [a for a in group if not is_commentary(a)]
+    goods = [a for a in film if routes[a.index].ok and not routes[a.index].risk and not routes[a.index].core]
+    alt = max(goods, key=lambda a: _alt_key(a, routes[a.index]), default=None)
+    probs = sorted((a for a in film if is_problem(routes[a.index])), key=_src_key, reverse=True)
+    if not probs:
+        return None, alt, None
+    src = probs[0]
+    if alt is None:                     # un núcleo DTS que llega con pérdida igual sirve de alternativa
+        okish = [a for a in film if a is not src and routes[a.index].ok and not routes[a.index].risk]
+        alt = max(okish, key=lambda a: _alt_key(a, routes[a.index]), default=None)
+    return src, alt, compare_conversion(src, alt, routes, disp, bar, codec, bitrate)
+
+
+def compare_all(rep: MediaReport, disp: DisplayProfile, bar: AudioSystemProfile, routes: Optional[dict] = None,
+                codec: Optional[str] = None, bitrate: Optional[str] = None) -> list[AudioComparison]:
+    """Una comparación por idioma que tenga alguna pista problemática (sin contar comentarios)."""
+    routes = routes or {a.index: route_track(a, disp, bar) for a in rep.audios}
+    out = []
+    for group in _groups(rep.audios).values():
+        _src, _alt, cmp = _group_plan(group, routes, disp, bar, codec, bitrate)
+        if cmp:
+            out.append(cmp)
+    out.sort(key=lambda c: c.source.index)
+    return out
+
+
+PLAN_SMART, PLAN_PREFERRED, PLAN_MAIN, PLAN_ALL = "smart", "preferred", "main", "all"
+
+
+def main_track(tracks: list[AudioTrack]) -> Optional[AudioTrack]:
+    film = [a for a in tracks if not is_commentary(a)] or tracks
+    return next((a for a in film if a.default), film[0]) if film else None
+
+
+def suggest_audio_plan(rep: MediaReport, disp: DisplayProfile, bar: AudioSystemProfile,
+                       preferred: list[str] | tuple[str, ...], mode: str = PLAN_SMART,
+                       codec: Optional[str] = None, bitrate: Optional[str] = None) -> tuple[dict[int, str], Optional[int]]:
+    """Acción por pista (Audio #N → convert/copy/drop) y la pista que queda por defecto.
+
+    smart      idiomas preferidos + idioma principal; el resto se elimina (al abrir el gestor).
+    preferred  solo los idiomas preferidos («Solo Inglés + Español»).
+    main       solo la mejor pista del idioma principal.
+    all        todo intacto.
+    En cada idioma conservado se aplica el comparador: si convertir mejora (o es la única forma de tener
+    audio), se convierte y se elimina la compatible redundante; si no, se elimina la bloqueada."""
+    tracks = rep.audios
+    if not tracks:
+        return {}, None
+    routes = {a.index: route_track(a, disp, bar) for a in tracks}
+    primary = main_track(tracks)
+    main_lang = primary.language if primary else "und"
+    if mode == PLAN_ALL:
+        return {a.index: ACTION_COPY for a in tracks}, primary.index if primary else tracks[0].index
+
+    def keep(a: AudioTrack) -> bool:
+        if mode == PLAN_MAIN:
+            return same_language(a.language, main_lang)
+        pref = language_matches(a.language, preferred) or a.language == "und"
+        return pref if mode == PLAN_PREFERRED else pref or same_language(a.language, main_lang)
+
+    actions = {a.index: ACTION_COPY if keep(a) else ACTION_DROP for a in tracks}
+    results: dict[str, AudioTrack] = {}
+    for fam, group in _groups([a for a in tracks if actions[a.index] != ACTION_DROP]).items():
+        src, alt, cmp = _group_plan(group, routes, disp, bar, codec, bitrate)
+        result = alt
+        if cmp is not None:
+            fixable = cmp.recommended and "no tiene arreglo" not in cmp.message
+            if fixable:
+                actions[src.index] = ACTION_CONVERT
+                result = src
+                if alt is not None:
+                    actions[alt.index] = ACTION_DROP          # la compatible queda redundante
+            elif alt is not None:
+                actions[src.index] = ACTION_DROP
+        if result is not None:     # otras bloqueadas del mismo idioma ya no aportan nada
+            for a in group:
+                if a is not result and not routes[a.index].ok and actions[a.index] == ACTION_COPY:
+                    actions[a.index] = ACTION_DROP
+        if mode == PLAN_MAIN:
+            best = result or max(group, key=lambda a: _alt_key(a, routes[a.index]))
+            for a in group:
+                if a is not best:
+                    actions[a.index] = ACTION_DROP
+            result = best
+        if result is not None:
+            results[fam] = result
+
+    main_res = results.get(language_family(main_lang))
+    if main_res is None and results:
+        pref_order = [results[f] for f in (language_family(p) for p in preferred) if f in results]
+        main_res = pref_order[0] if pref_order else next(iter(results.values()))
+    default = main_res.index if main_res else next((a.index for a in tracks if actions[a.index] != ACTION_DROP),
+                                                   None)
+    return actions, default
 
 
 def _language_notes(rep: MediaReport, routes: dict, diag: Diagnosis) -> None:

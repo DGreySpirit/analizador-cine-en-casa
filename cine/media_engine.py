@@ -16,7 +16,9 @@ from typing import Callable, Optional
 
 from .codecs import (audio_label, norm_audio_codec, norm_primaries, norm_sub_codec,
                      norm_transfer, norm_video_codec)
-from .models import (AudioTrack, MediaReport, TextTrack, VideoTrack,
+from dataclasses import dataclass, field
+
+from .models import (ACTION_CONVERT, ACTION_COPY, ACTION_DROP, AudioTrack, MediaReport, TextTrack, VideoTrack,
                      classify_language, detect_release_type, find_imdb_id)
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".ts", ".m2ts", ".mov"}
@@ -264,6 +266,8 @@ def probe_file(path: str | Path) -> MediaReport:
             a.title, a.language_raw = _tag(tags, "title"), _tag(tags, "language")
             a.language = classify_language(a.language_raw, a.title)
             a.default, a.forced = bool(disp.get("default")), bool(disp.get("forced"))
+            nbytes = _tag(tags, "NUMBER_OF_BYTES", "NUMBER_OF_BYTES-eng")
+            a.size_bytes = int(nbytes) if nbytes.isdigit() else None
             rep.audios.append(a)
         elif ctype == "subtitle":
             n_t += 1
@@ -327,9 +331,9 @@ def collect_media_files(paths: list[str]) -> list[Path]:
 # --------------------------------------------------------------------------- #
 #  ffmpeg: conversión SOLO del audio (video y subtítulos intactos)
 # --------------------------------------------------------------------------- #
-def output_path_for(rep: MediaReport, codec: str) -> Path:
+def output_path_for(rep: MediaReport, codec: str, tag: Optional[str] = None) -> Path:
     src = Path(rep.path)
-    tag = "AC3 5.1" if codec == "ac3" else "EAC3 5.1"
+    tag = tag or ("AC3 5.1" if codec == "ac3" else "EAC3 5.1")
     out, n = src.with_name(f"{src.stem} [{tag}].mkv"), 2
     while out.exists():
         out = src.with_name(f"{src.stem} [{tag}] ({n}).mkv")
@@ -358,6 +362,141 @@ def build_ffmpeg_args(rep: MediaReport, track: AudioTrack, out_path: Path, codec
              "-c:a:0", codec, "-b:a:0", bitrate, "-ac:a:0", str(out_ch),
              "-metadata:s:a:0", f"title={title}", "-metadata:s:a:0", f"language={lang}",
              "-disposition:a", "0", "-disposition:a:0", "default"]
+    for i, t in enumerate(rep.texts):
+        if t.codec == "TX3G":                       # mov_text no cabe en MKV → SRT
+            args += [f"-c:s:{i}", "srt"]
+    args += ["-max_muxing_queue_size", "9999", "-progress", "pipe:1", "-nostats", str(out_path)]
+    return args
+
+
+# --------------------------------------------------------------------------- #
+#  Gestor multi-pista: plan (convertir / copiar / eliminar por pista) → argumentos de ffmpeg
+# --------------------------------------------------------------------------- #
+EAC3_BITRATES = ("640k", "768k", "1024k", "1536k")
+AC3_BITRATES = ("640k",)
+STEREO_BITRATE = {"eac3": "224k", "ac3": "192k"}
+# Bitrate típico cuando ffprobe no trae ni NUMBER_OF_BYTES ni BPS (TrueHD casi nunca lo declara)
+TYPICAL_KBPS = {"TRUEHD": 3800, "DTSHD_MA": 3500, "DTSX": 4000, "DTSHD_HRA": 2000, "DTS": 1509, "DTS_ES": 1509,
+                "FLAC": 1800, "EAC3": 768, "AC3": 640, "AAC": 256, "OPUS": 192, "MP3": 192, "VORBIS": 192,
+                "DTS_EXPRESS": 256}
+
+
+@dataclass
+class AudioPlan:
+    """Qué hacer con cada pista: Audio #N → convert | copy | drop, y cuál queda por defecto."""
+    actions: dict[int, str] = field(default_factory=dict)
+    default: Optional[int] = None
+    codec: str = "eac3"
+    bitrate: str = "768k"
+
+    def kept(self, rep: MediaReport) -> list[AudioTrack]:
+        return [a for a in rep.audios if self.actions.get(a.index, ACTION_COPY) != ACTION_DROP]
+
+    def converts(self) -> bool:
+        return ACTION_CONVERT in self.actions.values()
+
+
+def out_channels(a: AudioTrack) -> int:
+    return 6 if (a.channels or 6) >= 6 else 2
+
+
+def converted_bitrate(a: AudioTrack, codec: str, bitrate: str) -> str:
+    return bitrate if out_channels(a) == 6 else STEREO_BITRATE.get(codec, "192k")
+
+
+def _kbps(b: str) -> float:
+    try:
+        return float(b.lower().rstrip("k"))
+    except (ValueError, AttributeError):
+        return 0.0
+
+
+def track_bytes(a: AudioTrack, duration_s: Optional[float]) -> tuple[Optional[int], bool]:
+    """(peso de la pista, exacto?) — NUMBER_OF_BYTES de mkvmerge, o bitrate × duración / 8."""
+    if a.size_bytes:
+        return a.size_bytes, True
+    if not duration_s:
+        return None, False
+    kbps = a.bitrate_kbps
+    exact = bool(kbps)
+    if not kbps:
+        kbps = TYPICAL_KBPS.get(a.codec)
+        if a.codec == "PCM":
+            kbps = (a.channels or 2) * 48 * 24
+        if a.codec == "TRUEHD" and a.atmos:
+            kbps = 4500
+    if not kbps:
+        return None, False
+    return int(kbps * 1000 * duration_s / 8), exact
+
+
+def track_sizes(rep: MediaReport) -> dict[int, tuple[Optional[int], bool]]:
+    """Peso de cada pista (Audio #N → (bytes, exacto)). Si las estimaciones suman más que el archivo
+    (bitrates típicos en un archivo corto o muy comprimido), las estimadas se escalan para que el audio
+    nunca pese más del 90% del archivo."""
+    sizes = {a.index: track_bytes(a, rep.duration_s) for a in rep.audios}
+    cur = rep.size_bytes or 0
+    exact = sum(s or 0 for s, ex in sizes.values() if ex)
+    guess = sum(s or 0 for s, ex in sizes.values() if not ex)
+    room = cur * 0.9 - exact
+    if cur and guess and guess > room:
+        f = max(room, 0) / guess
+        sizes = {i: (s if ex or s is None else int(s * f), ex) for i, (s, ex) in sizes.items()}
+    return sizes
+
+
+def estimate_plan_bytes(rep: MediaReport, plan: AudioPlan) -> tuple[Optional[int], Optional[int]]:
+    """(peso actual, peso estimado del archivo nuevo). El video y los subtítulos se copian tal cual."""
+    cur = rep.size_bytes
+    if not cur:
+        return None, None
+    new = cur
+    sizes = track_sizes(rep)
+    for a in rep.audios:
+        act = plan.actions.get(a.index, ACTION_COPY)
+        if act == ACTION_COPY:
+            continue
+        size, _ = sizes[a.index]
+        new -= size or 0
+        if act == ACTION_CONVERT and rep.duration_s:
+            new += int(_kbps(converted_bitrate(a, plan.codec, plan.bitrate)) * 1000 * rep.duration_s / 8)
+    return cur, max(new, 0)
+
+
+def plan_output_tag(plan: AudioPlan) -> str:
+    if plan.converts():
+        return f"{'AC3' if plan.codec == 'ac3' else 'EAC3'} 5.1"
+    return "Audio optimizado"
+
+
+def build_plan_args(rep: MediaReport, plan: AudioPlan, out_path: Path) -> list[str]:
+    """ffmpeg -i in -map 0:V:0 -map 0:a:<i>… -map 0:s? -map 0:t? -c:v copy -c:s copy
+       -c:a:<o> eac3 -b:a:<o> 768k -ac:a:<o> 6 | -c:a:<o> copy … -disposition:a 0 -disposition:a:<d> default"""
+    if rep.source != "file" or not rep.path:
+        raise ValueError("Solo se pueden gestionar pistas de un archivo real.")
+    kept = plan.kept(rep)
+    if not kept:
+        raise ValueError("Marca al menos una pista para conservar o convertir: el archivo quedaría sin audio.")
+    args = ["-hide_banner", "-nostdin", "-y", "-i", rep.path, "-map", "0:V:0?"]
+    for a in kept:
+        args += ["-map", f"0:a:{a.index - 1}"]
+    args += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0",
+             "-c:v", "copy", "-c:s", "copy", "-c:t", "copy"]
+    pretty = "Dolby Digital" if plan.codec == "ac3" else "Dolby Digital Plus"
+    default_out = 0
+    for o, a in enumerate(kept):
+        if a.index == plan.default:
+            default_out = o
+        if plan.actions.get(a.index) == ACTION_CONVERT:
+            ch = out_channels(a)
+            lang = a.language_raw or LANG_ISO.get(a.language, "und")
+            title = f"{pretty} {'5.1' if ch == 6 else '2.0'} (convertido de {audio_label(a.codec)})"
+            args += [f"-c:a:{o}", plan.codec, f"-b:a:{o}", converted_bitrate(a, plan.codec, plan.bitrate),
+                     f"-ac:a:{o}", str(ch), f"-metadata:s:a:{o}", f"title={title}",
+                     f"-metadata:s:a:{o}", f"language={lang}"]
+        else:
+            args += [f"-c:a:{o}", "copy"]
+    args += ["-disposition:a", "0", f"-disposition:a:{default_out}", "default"]
     for i, t in enumerate(rep.texts):
         if t.codec == "TX3G":                       # mov_text no cabe en MKV → SRT
             args += [f"-c:s:{i}", "srt"]

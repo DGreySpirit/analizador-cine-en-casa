@@ -30,7 +30,7 @@ from .profiles import (AUDIO_BY_KEY, AUDIO_SYSTEMS, DEFAULT_AUDIO, DEFAULT_DISPL
                        DISPLAYS)
 from .theme import PRIMARY, Palette, ThemeManager, tokens
 from .views.base import AppContext
-from .widgets import ToastHost, icon, label, shadow
+from .widgets import ToastHost, icon, label, run_bg, shadow
 
 ICON_FILE = "assets/cine_icon.ico"
 # (clave, texto, icono, atajo)
@@ -89,6 +89,7 @@ class MainWindow(QMainWindow):
         ctx.open_subtitles = self.open_subtitles
         ctx.set_theme = self.set_theme
         ctx.set_level_colors = self.set_level_colors
+        ctx.check_updates = self.check_updates
         theme.changed.connect(self._on_theme)
 
         self._shortcuts()
@@ -96,6 +97,9 @@ class MainWindow(QMainWindow):
         start = ctx.prefs.sidebar_view if ctx.prefs.sidebar_view in {k for k, *_ in NAV} else "diagnosis"
         self.navigate(start, animate=False)
         QTimer.singleShot(400, self._show_ffmpeg_edition)
+        self._update_task = None
+        if ctx.prefs.check_updates:
+            QTimer.singleShot(3000, lambda: self.check_updates(False))
 
     # ------------------------------------------------------------------ #
     #  Construcción
@@ -142,6 +146,12 @@ class MainWindow(QMainWindow):
         self.edition = label("", "sidefoot", select=False)
         self.edition.setVisible(False)
         lay.addWidget(self.edition)
+        self.update_link = QLabel("")               # «⬆ Versión X disponible» (se muestra si hay una nueva)
+        self.update_link.setObjectName("sidefoot")
+        self.update_link.setOpenExternalLinks(True)
+        self.update_link.setWordWrap(True)
+        self.update_link.setVisible(False)
+        lay.addWidget(self.update_link)
         credit = QLabel(f'Creado por <a href="https://github.com/{GITHUB_USER}" style="color:{PRIMARY};'
                         f'text-decoration:none;">@{GITHUB_USER}</a><br>'
                         f'<a href="{GITHUB_URL}" style="color:{PRIMARY}; text-decoration:none;">'
@@ -338,6 +348,34 @@ class MainWindow(QMainWindow):
             d.set_mode("text")
             d.editor.setPlainText(e.mimeData().text())
             d.analyze_text()
+
+    # ---------- actualizaciones ----------
+    def check_updates(self, manual: bool = False) -> None:
+        """Consulta GitHub en segundo plano. Automática: solo avisa si hay algo nuevo y no omitido."""
+        if self._update_task is not None:
+            return
+        from .updater import check_for_update
+
+        def done(info) -> None:
+            self._update_task = None
+            if info is None:
+                if manual:
+                    self.toast(f"Tienes la última versión (v{__version__}).", Level.OPTIMAL)
+                return
+            self.update_link.setText(f'<a href="{info.url}" style="color:{PRIMARY}; text-decoration:none; '
+                                     f'font-weight:600;">⬆ Versión {info.version} disponible</a>')
+            self.update_link.setToolTip(info.notes or info.url)
+            self.update_link.setVisible(True)
+            self.toast(f"Hay una versión nueva: v{info.version} (tienes v{__version__}). "
+                       "Descárgala desde el enlace de la barra lateral.", Level.MAX)
+
+        def fail(msg: str) -> None:
+            self._update_task = None
+            if manual:
+                self.toast(f"No se pudo consultar GitHub: {msg or 'sin conexión'}", Level.FIXABLE)
+        self._update_task = run_bg(self, check_for_update, done, fail)
+        if manual:
+            self.toast("Buscando actualizaciones en GitHub…", Level.GREY)
 
     def _show_ffmpeg_edition(self) -> None:
         from .media_engine import PACK_HINT, ffmpeg_edition, ffmpeg_path, ffprobe_path

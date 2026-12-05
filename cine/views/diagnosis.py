@@ -12,14 +12,13 @@ from typing import Optional
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout,
                                QWidget)
 
 from ..analyzer import NEEDS_SUBS, Diagnosis, Level, parse_text
-from ..config import effective_bitrate
-from ..media_engine import (VIDEO_EXTS, ConvertJob, ProbeJob, build_ffmpeg_args, ffmpeg_path, ffprobe_path,
-                            output_path_for)
+from ..media_engine import (VIDEO_EXTS, ConvertJob, ProbeJob, build_plan_args, ffmpeg_path, ffprobe_path,
+                            output_path_for, plan_output_tag)
 from ..models import MediaReport, human_duration, human_size
 from ..widgets import (Accordion, CineCard, DropZone, Pill, TrackTable, VerdictCard, button, esc, label,
                        level_colors, level_text_color)
@@ -118,7 +117,8 @@ class ResultsPanel(QWidget):
         self.card_tv = VerdictCard("Pantalla")
         self.card_bar = VerdictCard("Audio")
         self.card_subs = VerdictCard("Subtítulos")
-        self.b_convert = button("Convertir Audio con FFmpeg", "primary", self.convertRequested.emit)
+        self.b_convert = button("Convertir / Optimizar pistas de audio (FFmpeg)", "primary",
+                                self.convertRequested.emit)
         self.card_bar.add_button(self.b_convert)
         self.b_subs = button("Buscar Subtítulos en OpenSubtitles", "primary", self.subtitlesRequested.emit)
         self.card_subs.add_button(self.b_subs)
@@ -191,11 +191,17 @@ class ResultsPanel(QWidget):
         self.card_subs.set_verdict(d.subs)
 
         # Acciones contextuales: solo cuando el diagnóstico las amerita
-        wants_convert = bool(d.can_convert and d.convert_track and can_convert_file)
-        target = "AC-3" if d.convert_codec == "ac3" else "E-AC-3"
-        self.b_convert.setText(f"Convertir Audio con FFmpeg  →  {target}")
-        self.b_convert.setToolTip(d.convert_reason)
+        wants_convert = bool(d.can_manage_audio and can_convert_file)
+        self.b_convert.setToolTip("Convierte TrueHD/DTS a " + ("AC-3" if d.convert_codec == "ac3" else "E-AC-3")
+                                  + ", elimina idiomas que no usas y elige la pista por defecto.")
         self.b_convert.setVisible(wants_convert)
+        # Comparador de calidad: ¿convertir mejora frente a la pista compatible que ya trae?
+        cmps = d.audio_compare
+        if cmps:
+            lvl = Level.OPTIMAL if any(c.recommended for c in cmps) else Level.FIXABLE
+            self.card_bar.set_note("<br>".join(f"<b>{esc(c.mark)}.</b> {esc(c.message)}" for c in cmps), lvl)
+        else:
+            self.card_bar.set_note("")
         wants_subs = d.subs.level in NEEDS_SUBS
         self.b_subs.setVisible(wants_subs)
         self.b_subs_secondary.setVisible(not wants_subs)
@@ -519,7 +525,7 @@ class DiagnosisView(QWidget):
         lay = QVBoxLayout(conv)
         lay.setContentsMargins(18, 14, 18, 14)
         lay.setSpacing(8)
-        lay.addWidget(label("CONVERSIÓN DE AUDIO EN CURSO", "eyebrow", wrap=False))
+        lay.addWidget(label("OPTIMIZACIÓN DE AUDIO EN CURSO", "eyebrow", wrap=False))
         self.conv_status = label("", "muted")
         lay.addWidget(self.conv_status)
         self.progress = QProgressBar()
@@ -527,8 +533,6 @@ class DiagnosisView(QWidget):
         self.progress.setFixedHeight(8)
         lay.addWidget(self.progress)
         row = QHBoxLayout()
-        self.keep_orig = QCheckBox("Conservar también las pistas originales (más peso)")
-        row.addWidget(self.keep_orig)
         row.addStretch(1)
         self.btn_cancel = button("Cancelar", "ghost", lambda: self.job and self.job.cancel())
         row.addWidget(self.btn_cancel)
@@ -545,13 +549,16 @@ class DiagnosisView(QWidget):
 
     def start_conversion(self) -> None:
         d = self.current
-        if not d or not d.convert_track or self.job or d.report.source != "file":
+        if not d or not d.can_manage_audio or self.job:
+            return
+        from ..audio_dialog import ask_audio_plan          # diferido: solo al abrir el gestor
+        plan = ask_audio_plan(d, self.ctx.prefs, self)
+        if plan is None:
             return
         rep = d.report
-        out = output_path_for(rep, d.convert_codec)
-        bitrate = effective_bitrate(d.convert_codec, d.convert_bitrate, self.ctx.prefs.convert_bitrate)
+        out = output_path_for(rep, plan.codec, plan_output_tag(plan))
         try:
-            args = build_ffmpeg_args(rep, d.convert_track, out, d.convert_codec, bitrate, self.keep_orig.isChecked())
+            args = build_plan_args(rep, plan, out)
         except ValueError as e:
             self.ctx.toast(str(e), Level.BLOCKED)
             return
@@ -559,11 +566,9 @@ class DiagnosisView(QWidget):
         self.job = ConvertJob(args, rep.duration_s, out, self.bridge.convProgress.emit,
                               self.bridge.convFinished.emit).start()
         self.progress.setValue(0)
-        self.keep_orig.setEnabled(False)
-        target = "AC-3" if d.convert_codec == "ac3" else "E-AC-3"
-        self.conv_status.setText(f"{target} {bitrate} → {out.name}")
+        self.conv_status.setText(f"→ {out.name}")
         self._update_convert_panel()
-        self.ctx.toast(f"Convirtiendo el audio a {target} {bitrate}…", Level.GREY)
+        self.ctx.toast(f"Creando «{out.name}»…", Level.GREY)
 
     def _on_conv_progress(self, pct: float, speed: str) -> None:
         self.progress.setValue(int(pct * 10))
@@ -572,7 +577,6 @@ class DiagnosisView(QWidget):
 
     def _on_conv_finished(self, ok: bool, msg: str) -> None:
         self.job = None
-        self.keep_orig.setEnabled(True)
         self._update_convert_panel()
         if ok:
             self.ctx.toast(f"Listo: {Path(msg).name}. Analizando el archivo nuevo…", Level.OPTIMAL)

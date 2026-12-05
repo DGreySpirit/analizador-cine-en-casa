@@ -7,20 +7,24 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRegularExpression, Qt, Signal
 from PySide6.QtGui import QColor, QRegularExpressionValidator
-from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QComboBox, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFrame, QGridLayout, QHBoxLayout,
                                QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
+from .. import __version__
 from .. import subtitles_client as sc
 from ..analyzer import LEVEL_NAME, LEVELS, Level
+from ..models import AUDIO_LANGUAGE_CHOICES
 from ..theme import LEVEL_PRESETS, PALETTES, PRIMARY, LevelColors, Palette, is_hex, level_hex
-from ..widgets import Pill, label, repolish, shadow
+from ..widgets import Pill, button, label, repolish, shadow
 from .base import AppContext, scroll_page
 
 THEME_TEXT = {"light": ("Modo Claro Editorial", "Fondo crema y tarjetas blancas. Ideal de día."),
               "dark": ("Modo Oscuro Sala de Cine", "Tonos carbón que no encandilan con la luz apagada.")}
 BITRATE_TEXT = [("auto", "Automático (según tu barra de sonido)"),
                 ("640k", "640 kbps · máximo de AC-3, compatible con todo"),
-                ("768k", "768 kbps · más calidad en E-AC-3 (Dolby Digital Plus)")]
+                ("768k", "768 kbps · más calidad en E-AC-3 (Dolby Digital Plus)"),
+                ("1024k", "1024 kbps · E-AC-3 de alta tasa (barras Samsung Q)"),
+                ("1536k", "1536 kbps · máximo de E-AC-3 (archivo más pesado)")]
 
 
 class ThemeTile(QFrame):
@@ -257,7 +261,37 @@ class PreferencesView(QWidget):
         self.bitrate.setMinimumWidth(300)
         self.bitrate.currentIndexChanged.connect(self._save_bitrate)
         _field(bh, "Bitrate de conversión con FFmpeg",
-               "AC-3 nunca supera 640 kbps aunque elijas 768.", self.bitrate)
+               "Se usa en el Gestor de pistas de audio. AC-3 nunca supera 640 kbps aunque elijas más.",
+               self.bitrate)
+
+        # ---- Idiomas de audio ----
+        il = _section(lay, "IDIOMAS DE AUDIO", "Idiomas que conservas")
+        il.addWidget(label("El Gestor de pistas de audio conserva estos idiomas (y el idioma original de la "
+                           "película) y propone eliminar los demás para ahorrar espacio. También dan nombre al "
+                           "botón de selección rápida.", "small"))
+        lg = QGridLayout()
+        lg.setHorizontalSpacing(18)
+        lg.setVerticalSpacing(6)
+        self.lang_checks: dict[str, QCheckBox] = {}
+        for i, (code, name) in enumerate(AUDIO_LANGUAGE_CHOICES):
+            cb = QCheckBox(name)
+            cb.setChecked(code in ctx.prefs.audio_languages)
+            cb.toggled.connect(lambda on, c=code: self._toggle_language(c, on))
+            self.lang_checks[code] = cb
+            lg.addWidget(cb, i // 4, i % 4)
+        il.addLayout(lg)
+
+        # ---- Actualizaciones ----
+        ul = _section(lay, "ACTUALIZACIONES", f"Versión instalada: v{__version__}")
+        urow = QHBoxLayout()
+        self.auto_update = QCheckBox("Buscar versiones nuevas en GitHub al abrir el programa")
+        self.auto_update.setChecked(ctx.prefs.check_updates)
+        self.auto_update.toggled.connect(self._save_auto_update)
+        urow.addWidget(self.auto_update)
+        urow.addStretch(1)
+        urow.addWidget(button("Buscar actualizaciones ahora", "", lambda: self.ctx.check_updates(True)))
+        ul.addLayout(urow)
+        ul.addWidget(label("Solo consulta la página pública del proyecto; no envía datos tuyos.", "small"))
 
         # ---- OpenSubtitles ----
         osl = _section(lay, "OPENSUBTITLES.COM · API REST v1", "Credenciales de la API")
@@ -334,6 +368,26 @@ class PreferencesView(QWidget):
             self.ctx.toast(f"No se pudo guardar: {e}", Level.BLOCKED)
             return
         self.ctx.toast("Preferencias de subtítulos guardadas.", Level.OPTIMAL)
+
+    def _toggle_language(self, code: str, on: bool) -> None:
+        langs = [c for c, _n in AUDIO_LANGUAGE_CHOICES
+                 if (c == code and on) or (c != code and c in self.ctx.prefs.audio_languages)]
+        if not langs:                               # al menos un idioma
+            cb = self.lang_checks[code]
+            cb.blockSignals(True)
+            cb.setChecked(True)
+            cb.blockSignals(False)
+            self.ctx.toast("Deja al menos un idioma marcado.", Level.FIXABLE)
+            return
+        self.ctx.prefs.audio_languages = langs
+        self.ctx.save()
+        self.ctx.prefsChanged.emit()
+
+    def _save_auto_update(self, on: bool) -> None:
+        self.ctx.prefs.check_updates = on
+        self.ctx.save()
+        self.ctx.toast("Buscará actualizaciones al abrir." if on else "Búsqueda automática desactivada.",
+                       Level.OPTIMAL)
 
     def _save_bitrate(self) -> None:
         self.ctx.prefs.convert_bitrate = self.bitrate.currentData()

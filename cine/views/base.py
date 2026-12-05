@@ -30,6 +30,7 @@ class AppContext(QObject):
         self.open_subtitles: Callable[[MediaReport, Optional[Callable[[], None]]], None] = lambda rep, cb=None: None
         self.set_theme: Callable[[str], None] = lambda key: None
         self.set_level_colors: Callable[[str, list], None] = lambda preset, colors: None
+        self.check_updates: Callable[[bool], None] = lambda manual=False: None
         self.last_terms: list[str] = []          # siglas del último diagnóstico (la Guía las resalta)
 
     # ---- equipo ----

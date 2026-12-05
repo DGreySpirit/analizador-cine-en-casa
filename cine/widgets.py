@@ -99,6 +99,15 @@ def set_banner(lb: QLabel, level: Level, text: str) -> None:
     lb.setVisible(bool(text))
 
 
+def soft_banner(lb: QLabel, level: Level, text: str) -> None:
+    """Aviso suave: fondo del tema con franja izquierda del color del nivel (texto normal del tema)."""
+    t = tokens()
+    lb.setStyleSheet(f"background:{t.surface_alt}; color:{t.text}; border-left:4px solid {level_colors(level)[0]};"
+                     "border-radius:6px; padding:9px 12px;")
+    lb.setText(text)
+    lb.setVisible(bool(text))
+
+
 class _BgTask(QObject):
     ok = Signal(object)
     err = Signal(str)
@@ -205,12 +214,19 @@ class VerdictCard(QFrame):
         self.action = label("")
         body.addWidget(self.headline)
         body.addWidget(self.action)
+        self.note = label("")
+        self.note.setVisible(False)
+        body.addWidget(self.note)
         self.buttons = QHBoxLayout()
         self.buttons.setContentsMargins(0, 6, 0, 0)
         self.buttons.addStretch(1)
         body.addLayout(self.buttons)
         outer.addLayout(body, 1)
         self.set_verdict(Verdict(component))
+
+    def set_note(self, text: str, level: Level = Level.GREY) -> None:
+        """Aviso extra dentro de la tarjeta (p. ej. el comparador de calidad del audio)."""
+        soft_banner(self.note, level, text)
 
     def add_button(self, btn: QPushButton) -> None:
         self.buttons.insertWidget(self.buttons.count() - 1, btn)

@@ -75,6 +75,46 @@ def is_spanish(code: str) -> bool:
     return code in ("es-419", "es-ES", "es")
 
 
+# Acciones del gestor de pistas de audio
+ACTION_CONVERT, ACTION_COPY, ACTION_DROP = "convert", "copy", "drop"
+
+
+# Familias de idioma: los distintos códigos ISO 639-1/639-2/nombre de un mismo idioma → una sola clave.
+_FAMILY = {
+    "fr": ("fre", "fra", "fr", "french", "français", "francais", "francés", "frances"),
+    "de": ("ger", "deu", "de", "german", "deutsch", "alemán", "aleman"),
+    "it": ("ita", "it", "italian", "italiano"),
+    "pt": ("por", "pt", "pt-br", "pt-pt", "portuguese", "português", "portugues", "portugués"),
+    "ja": ("jpn", "ja", "japanese", "japonés", "japones"),
+    "ko": ("kor", "ko", "korean", "coreano"),
+    "zh": ("chi", "zho", "zh", "chinese", "chino", "cmn", "yue"),
+    "ru": ("rus", "ru", "russian", "ruso"),
+}
+_FAMILY_OF = {alias: key for key, aliases in _FAMILY.items() for alias in aliases}
+# Idiomas que se pueden marcar como preferidos en Preferencias (código, nombre)
+AUDIO_LANGUAGE_CHOICES = [("en", "Inglés"), ("es-419", "Español Latino"), ("es-ES", "Español de España"),
+                          ("fr", "Francés"), ("de", "Alemán"), ("it", "Italiano"), ("pt", "Portugués"),
+                          ("ja", "Japonés"), ("ko", "Coreano"), ("zh", "Chino"), ("ru", "Ruso")]
+DEFAULT_AUDIO_LANGUAGES = ["en", "es-419", "es-ES"]
+
+
+def language_family(code: str) -> str:
+    """'fre'/'fra'/'fr' → 'fr'; los españoles y 'en' se quedan como están."""
+    c = (code or "").lower()
+    if code in ("es-419", "es-ES", "es", "en", "und"):
+        return code
+    return _FAMILY_OF.get(c, _FAMILY_OF.get(c.split("-")[0], c))
+
+
+def language_matches(code: str, preferred: list[str] | tuple[str, ...] | set[str]) -> bool:
+    """¿La pista (código normalizado) está en la lista de idiomas preferidos?
+    'es' sin variante cuenta si se prefiere cualquier español."""
+    fam = language_family(code)
+    if fam in preferred:
+        return True
+    return fam == "es" and any(is_spanish(p) for p in preferred)
+
+
 def same_language(a: str, b: str) -> bool:
     if a == b:
         return True
@@ -137,6 +177,7 @@ class AudioTrack:
     title: str = ""
     default: Optional[bool] = None
     forced: Optional[bool] = None
+    size_bytes: Optional[int] = None      # tag NUMBER_OF_BYTES de mkvmerge (peso real de la pista)
 
     @property
     def channels_label(self) -> str:

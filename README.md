@@ -50,9 +50,20 @@ basta una entrada nueva.
 
 ### Arreglos en un clic
 
-- **Conversión de audio con FFmpeg:** si una pista no le llega bien a tu barra (por ejemplo TrueHD por
-  el USB del Samsung), la app crea una copia del archivo con el audio convertido. Usa **E-AC-3 768k**
-  para las Samsung Q y **AC-3 640k** para la Sony o TVs antiguos. El video no se toca.
+- **Gestor y Conversor de Pistas de Audio (FFmpeg):** aparece en cualquier archivo local con una pista
+  bloqueada o con mapeo incorrecto (TrueHD, DTS, Opus, AAC 5.1), o con 2 o más pistas de audio. Lista
+  todas las pistas con su idioma, formato, peso y estado en tu equipo, y en cada una eliges
+  **Convertir** (a E-AC-3 o AC-3 según el equipo), **Conservar intacta** o **Eliminar**, además de cuál
+  queda **por defecto**. El video y los subtítulos se copian sin tocar y el original no se modifica.
+  - **Comparador de calidad:** antes de convertir te dice si vale la pena. Convertir un TrueHD a E-AC-3
+    5.1 mejora frente a un AC-3 5.1 en una barra Samsung Q; no mejora frente a un E-AC-3 Atmos (FFmpeg
+    no genera Atmos) ni frente a un AC-3 640k en la Sony HT-S20R, que ya es el máximo de ese equipo. Si
+    no hay otra pista compatible en ese idioma, avisa que la conversión es necesaria.
+  - **Selección rápida:** «Solo Inglés + Español» (o los idiomas que elijas en Preferencias), «Solo
+    idioma principal» y «Conservar todas».
+  - **Ahorro en tiempo real:** `Peso actual: 65.5 GB → Estimado nuevo: ~58.4 GB (Ahorro aprox.: 7.1 GB)`,
+    con el peso real de cada pista (`NUMBER_OF_BYTES`) o estimado con bitrate × duración.
+  - Bitrate de salida: E-AC-3 a 640, 768, 1024 o 1536 kbps; AC-3 siempre a 640 kbps.
 - **Subtítulos desde OpenSubtitles.com**, al estilo VLSub:
 
   <img src="docs/screenshot_subtitles.png" width="760" alt="Búsqueda de subtítulos">
@@ -76,20 +87,26 @@ traduce las siglas (DV P8, JOC, MaxFALL, PGS…) a lenguaje normal.
 - **Barra lateral** con cuatro vistas:
   - **Diagnóstico:** arrastra un `.mkv` o pega un MediaInfo. Primero sale el veredicto en lenguaje
     normal; los datos técnicos (bitrate, codec_id, canales) quedan en «Ver pistas técnicas detalladas».
-    Los botones «Convertir Audio con FFmpeg» y «Buscar Subtítulos en OpenSubtitles» aparecen solo
-    cuando hacen falta.
+    Los botones «Convertir / Optimizar pistas de audio (FFmpeg)» y «Buscar Subtítulos en
+    OpenSubtitles» aparecen solo cuando hacen falta, y la tarjeta de Audio muestra el comparador de
+    calidad.
   - **Escáner SSD (Lote):** una carpeta completa en una tabla con el nivel de video, audio,
     subtítulos y veredicto de cada archivo, y su tamaño real. Lee 4 archivos a la vez y cada fila se
     llena apenas termina; un archivo dañado queda como «No se pudo leer» sin frenar el resto. Si
     cambias de equipo o de paleta, la tabla se recalcula sin volver a leer los archivos. Un clic en
-    una fila abre un detalle abajo con «Convertir Audio con FFmpeg», «Buscar Subtítulos
+    una fila abre un detalle abajo con «Convertir / Optimizar pistas de audio», «Buscar Subtítulos
     (OpenSubtitles)» y «Abrir en Diagnóstico Completo». Tiene el filtro «Mostrar solo archivos con
     problemas».
   - **Guía y Glosario:** qué etiquetas buscar en el nombre de un release para tu equipo (Busca / Sirve
     con matices / Evita, con los colores de tu paleta) y las siglas explicadas.
   - **Preferencias:** tema claro u oscuro, colores del semáforo (presets *Matiz Cinematográfico*,
-    *Armonía Editorial* y *Alta Separación*, o los 7 colores a mano en `#RRGGBB`), idioma de subtítulos, nombre del `.srt` (`pelicula.srt` o
-    `pelicula.es.srt`), bitrate de conversión y credenciales de OpenSubtitles.
+    *Armonía Editorial* y *Alta Separación*, o los 7 colores a mano en `#RRGGBB`), idioma de
+    subtítulos, nombre del `.srt` (`pelicula.srt` o `pelicula.es.srt`), bitrate de conversión,
+    **idiomas de audio que conservas** (Inglés, Español Latino, Español de España, Francés…),
+    actualizaciones y credenciales de OpenSubtitles.
+- **Actualizaciones:** al abrir, la app consulta la última Release del repositorio en GitHub (sin
+  enviar datos tuyos). Si hay una versión nueva, avisa y deja un enlace en la barra lateral. Se puede
+  desactivar o buscar a mano desde Preferencias.
 - Los avisos salen abajo a la derecha y se van solos a los 3 segundos.
 - **Atajos:** `Ctrl+O` abre un archivo, `Ctrl+V` pega y analiza un MediaInfo desde cualquier vista,
   `Ctrl+,` abre Preferencias y `Ctrl+1`…`Ctrl+4` cambian de vista.
@@ -195,6 +212,8 @@ proyecto.
 │  ├─ config.py            config.json compartido (preferencias + OpenSubtitles)
 │  ├─ guide.py             Etiquetas recomendadas según tu equipo
 │  ├─ subtitles_ui.py      Buscador de subtítulos y formulario de la API
+│  ├─ audio_dialog.py      Gestor y Conversor de Pistas de Audio
+│  ├─ updater.py           Busca versiones nuevas en GitHub
 │  └─ models.py · codecs.py · glossary.py · scorsese_b64.py
 ├─ tools/make_assets.py    Genera el ícono y la foto embebida (Pillow, solo en desarrollo)
 ├─ assets/                 Ícono, imagen fuente, chevron.svg

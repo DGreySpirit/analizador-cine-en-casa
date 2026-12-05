@@ -20,9 +20,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..analyzer import GOOD_LEVELS, LEVEL_TEXT, NEEDS_SUBS, Diagnosis, Level, Verdict
-from ..config import effective_bitrate
-from ..media_engine import (BatchProbeJob, ConvertJob, build_ffmpeg_args, collect_media_files, ffmpeg_path,
-                            output_path_for, probe_file)
+from ..media_engine import (BatchProbeJob, ConvertJob, build_plan_args, collect_media_files, ffmpeg_path,
+                            output_path_for, plan_output_tag, probe_file)
 from ..models import MediaReport, human_duration, human_size
 from ..theme import level_hex, level_ink, tokens
 from ..widgets import DropZone, Pill, button, esc, label, level_text_color, run_bg, shadow
@@ -33,7 +32,6 @@ LEVEL_COLS = (1, 2, 3, 4)
 ROLE_KEY = Qt.UserRole              # clave de orden (nivel o bytes)
 ROLE_PATH = Qt.UserRole + 1         # ruta del archivo (columna 0)
 ROLE_LEVEL = Qt.UserRole + 2        # nivel a pintar como pastilla
-CONVERT_LEVELS = (Level.FIXABLE, Level.SUBOPTIMAL, Level.BLOCKED)   # audio que se arregla convirtiendo
 
 
 class _Bridge(QObject):
@@ -169,7 +167,8 @@ class DetailPanel(QFrame):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.b_convert = button("Convertir Audio con FFmpeg", "primary", self.convertRequested.emit)
+        self.b_convert = button("Convertir / Optimizar pistas de audio (FFmpeg)", "primary",
+                                self.convertRequested.emit)
         self.b_subs = button("Buscar Subtítulos (OpenSubtitles)", "primary", self.subtitlesRequested.emit)
         self.b_open = button("Abrir en Diagnóstico Completo", "", self.openRequested.emit)
         for b in (self.b_convert, self.b_subs):
@@ -206,12 +205,12 @@ class DetailPanel(QFrame):
             pill.set_level(vd.level, _verdict_label(vd))
             headline.setText(vd.headline or "—")
             t.setText(esc(tech[key]).replace("\n", "<br>"))
-        can_conv = bool(d.can_convert and d.convert_track and r.source == "file") and \
-            d.audio.level in CONVERT_LEVELS
-        target = "AC-3" if d.convert_codec == "ac3" else "E-AC-3"
-        self.b_convert.setText(f"Convertir Audio con FFmpeg  →  {target}")
-        self.b_convert.setToolTip(d.convert_reason)
-        self.b_convert.setVisible(can_conv)
+        if d.audio_compare:
+            pill, headline, t = self.rows["audio"]
+            t.setText(t.text() + "<br><br>" + "<br>".join(f"<b>{esc(c.mark)}.</b> {esc(c.message)}"
+                                                        for c in d.audio_compare))
+        self.b_convert.setToolTip("Convierte TrueHD/DTS, elimina idiomas que no usas y elige la pista por defecto.")
+        self.b_convert.setVisible(d.can_manage_audio)
         self.b_convert.setEnabled(not converting and bool(ffmpeg_path()))
         self.b_subs.setVisible(d.subs.level in NEEDS_SUBS)
         self.b_open.setVisible(True)
@@ -627,25 +626,27 @@ class ScannerView(QWidget):
         if self.job or p not in self.reports:
             return
         d = self.ctx.diagnose(self.reports[p])
-        if not (d.can_convert and d.convert_track):
+        if not d.can_manage_audio:
+            return
+        from ..audio_dialog import ask_audio_plan          # diferido: solo al abrir el gestor
+        plan = ask_audio_plan(d, self.ctx.prefs, self)
+        if plan is None or self.job:
             return
         rep = d.report
-        out = output_path_for(rep, d.convert_codec)
-        bitrate = effective_bitrate(d.convert_codec, d.convert_bitrate, self.ctx.prefs.convert_bitrate)
+        out = output_path_for(rep, plan.codec, plan_output_tag(plan))
         try:
-            args = build_ffmpeg_args(rep, d.convert_track, out, d.convert_codec, bitrate)
+            args = build_plan_args(rep, plan, out)
         except ValueError as e:
             self.ctx.toast(str(e), Level.BLOCKED)
             return
         self._conv_src, self._conv_out = p, out
         b = self.bridge
         self.job = ConvertJob(args, rep.duration_s, out, b.convProgress.emit, b.convFinished.emit).start()
-        target = "AC-3" if d.convert_codec == "ac3" else "E-AC-3"
-        self.detail.conv_status.setText(f"{target} {bitrate} → {out.name}")
+        self.detail.conv_status.setText(f"→ {out.name}")
         self.detail.conv_bar.setValue(0)
         self.detail.conv_box.setVisible(True)
         self._show_detail()
-        self.ctx.toast(f"Convirtiendo el audio de «{rep.name}» a {target} {bitrate}…", Level.GREY)
+        self.ctx.toast(f"Creando «{out.name}»…", Level.GREY)
 
     def _on_conv_progress(self, pct: float, speed: str) -> None:
         self.detail.conv_bar.setValue(int(pct * 10))
